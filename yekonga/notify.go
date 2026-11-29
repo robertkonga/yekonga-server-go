@@ -61,7 +61,9 @@ func (y *YekongaData) Notify(user *NotifiedUser, params NotificationParams) erro
 	}
 
 	modelName := "Notification"
-	console.Warn("user", user, params.Text)
+	console.Warn("Notify.user", user)
+	console.Warn("Notify.text", params.Text)
+	console.Warn("Notify.whatsapp", params.Whatsapp)
 
 	// Common notification body
 	body := NotificationBody{
