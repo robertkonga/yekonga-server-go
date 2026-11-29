@@ -1042,10 +1042,10 @@ func (wc *writeCounter) Write(p []byte) (int, error) {
 //   - Timeout
 //   - Resume (optional, see note below)
 //   - Automatic directory creation
-func DownloadFile(url, destPath string, progress func(downloaded, total int64)) error {
+func DownloadFile(url, destPath string, progress func(downloaded, total int64)) (interface{}, error) {
 	// Create directory if not exists
 	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
-		return fmt.Errorf("failed to create directory: %w", err)
+		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
 
 	// Create HTTP client with timeout
@@ -1057,12 +1057,12 @@ func DownloadFile(url, destPath string, progress func(downloaded, total int64)) 
 	var totalSize int64
 	headResp, err := client.Head(url)
 	if err != nil {
-		return fmt.Errorf("HEAD request failed: %w", err)
+		return nil, fmt.Errorf("HEAD request failed: %w", err)
 	}
 	defer headResp.Body.Close()
 
 	if headResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HEAD request failed with status: %s", headResp.Status)
+		return nil, fmt.Errorf("HEAD request failed with status: %s", headResp.Status)
 	}
 
 	if cl := headResp.Header.Get("Content-Length"); cl != "" {
@@ -1074,18 +1074,18 @@ func DownloadFile(url, destPath string, progress func(downloaded, total int64)) 
 	// GET request to download
 	resp, err := client.Get(url)
 	if err != nil {
-		return fmt.Errorf("GET request failed: %w", err)
+		return nil, fmt.Errorf("GET request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bad status: %s", resp.Status)
+		return nil, fmt.Errorf("bad status: %s", resp.Status)
 	}
 
 	// Create output file
 	out, err := os.Create(destPath)
 	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
+		return nil, fmt.Errorf("failed to create file: %w", err)
 	}
 	defer out.Close()
 
@@ -1095,10 +1095,10 @@ func DownloadFile(url, destPath string, progress func(downloaded, total int64)) 
 		progress: progress,
 	}
 	if _, err = io.Copy(out, io.TeeReader(resp.Body, counter)); err != nil {
-		return fmt.Errorf("download failed: %w", err)
+		return nil, fmt.Errorf("download failed: %w", err)
 	}
 
-	return nil
+	return nil, nil
 }
 
 // FileExists checks if a file exists
@@ -2239,6 +2239,45 @@ func PhoneFormat(phone interface{}) string {
 	return FormatPhone(phone)
 }
 
+func Dashed(value any, options ...map[string]any) string {
+	length := 3
+	separator := "-"
+
+	if len(options) > 0 {
+		if l, ok := options[0]["len"].(int); ok && l > 0 {
+			length = l
+		}
+
+		if s, ok := options[0]["sep"].(string); ok && s != "" {
+			separator = s
+		} else if s, ok := options[0]["char"].(string); ok && s != "" {
+			separator = s
+		} else if s, ok := options[0]["chr"].(string); ok && s != "" {
+			separator = s
+		}
+	}
+
+	if value == nil {
+		return ""
+	}
+
+	str := fmt.Sprintf("%v", value)
+
+	var parts []string
+
+	for i := 0; i < len(str); i += length {
+		end := i + length
+
+		if end > len(str) {
+			end = len(str)
+		}
+
+		parts = append(parts, str[i:end])
+	}
+
+	return strings.Join(parts, separator)
+}
+
 func GetRandomString(length int, mode string) string {
 	var chars string
 	n := "0123456789" + fmt.Sprintf("%d", time.Now().UnixMilli())
@@ -2392,7 +2431,7 @@ func qrToPNG(qr *qrcode.QRCode, iconPath string, size int, padding int) ([]byte,
 		draw.Over,
 	)
 
-	if IsNotEmpty(iconPath) {
+	if IsNotEmpty(iconPath) && FileExists(iconPath) {
 		// 2. Resize Icon (Icon should be ~15-20% of the QR code size)
 		iconSize := uint(qrImg.Bounds().Dx() / 5)
 
@@ -2491,14 +2530,15 @@ func ToBase64Image(filePath string) string {
 		fileDist := GetPath("./tmp/" + UUID() + path.Ext(filePath))
 		DownloadFile(filePath, fileDist, func(downloaded int64, total int64) {})
 		defer RemoveFile(fileDist)
-
+		console.Log("fileDist", fileDist)
 		filePath = fileDist
 	}
 
 	// Read file
 	data, err := os.ReadFile(filePath)
 	if err != nil {
-		panic(err)
+		console.Log("fileDist", err)
+		return ""
 	}
 
 	// Detect mime type from extension
