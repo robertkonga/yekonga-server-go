@@ -956,7 +956,8 @@ func (y *YekongaData) setAuthCookies(req *RequestContext, accessToken string, re
 			HttpOnly: true,
 			Secure:   y.Config.SecureOnly,
 			SameSite: http.SameSiteDefaultMode,
-			MaxAge:   helper.ToInt(accessTokenExpireTime) * 60, // 15 minutes
+			MaxAge:   int(accessTokenExpireTime) * 60, // 15 minutes
+			Expires:  time.Now().Add(time.Duration(accessTokenExpireTime) * time.Minute),
 		}
 
 		accessTokenCookieB := accessTokenCookieA
@@ -978,7 +979,8 @@ func (y *YekongaData) setAuthCookies(req *RequestContext, accessToken string, re
 			HttpOnly: true,
 			Secure:   y.Config.SecureOnly,
 			SameSite: http.SameSiteDefaultMode,
-			MaxAge:   helper.ToInt(refreshTokenExpireTime) * 24 * 60 * 60, // 30 days
+			MaxAge:   int(refreshTokenExpireTime) * 24 * 60 * 60, // 30 days
+			Expires:  time.Now().Add(time.Duration(refreshTokenExpireTime) * 24 * time.Hour),
 		}
 
 		refreshTokenCookieB := refreshTokenCookieA

@@ -9,6 +9,7 @@ import (
 	"github.com/robertkonga/yekonga-server-go/datatype"
 	"github.com/robertkonga/yekonga-server-go/helper"
 	"github.com/robertkonga/yekonga-server-go/helper/jwt"
+	"github.com/robertkonga/yekonga-server-go/plugins/websocket"
 )
 
 // Define custom middleware keys
@@ -28,6 +29,17 @@ func BillingMiddleware(req *Request, res *Response) (int, error) {
 // Middleware to set client detail
 func ClientMiddleware(req *Request, res *Response) (int, error) {
 	r := req.HttpRequest
+	// console.Log("\n\n ============================== HEADER =====================================")
+	// console.Log("HEADER === OF", "r.Host", r.Host)
+	// console.Log("HEADER === OF", "r.RequestURI", r.RequestURI)
+	// console.Log("HEADER === OF", "r.RemoteAddr", r.RemoteAddr)
+	// console.Log("HEADER === OF", "r.URL.Host", r.URL.Host, "\n\n")
+
+	// for key, values := range r.Header {
+	// 	console.Log("HEADER === OF", fmt.Sprintf("%s: %s", key, strings.Join(values, ", ")))
+	// }
+	// console.Log("============================== HEADER =====================================\n\n")
+
 	protoList := strings.Split(strings.ToLower(r.Proto), "/")
 	hostList := strings.Split(strings.ToLower(r.Host), ":")
 	proto := protoList[0]
@@ -35,7 +47,12 @@ func ClientMiddleware(req *Request, res *Response) (int, error) {
 	port := ""
 	ipAddress := helper.GetClientIP(r)
 	origin := r.Header.Get("origin")
+	altHost := r.Header.Get("X-Forwarded-Host")
 	altProto := r.Header.Get("X-Forwarded-Proto")
+
+	if helper.IsNotEmpty(altHost) {
+		origin = altHost
+	}
 
 	if len(hostList) > 1 {
 		port = hostList[len(hostList)-1]
@@ -81,7 +98,6 @@ func TenantCatchMiddleware(req *Request, res *Response) (int, error) {
 
 	client := *req.Client()
 	host := client.OriginDomain()
-	// console.Log("host", client)
 
 	var tenantId interface{}
 
@@ -101,7 +117,6 @@ func TenantCatchMiddleware(req *Request, res *Response) (int, error) {
 			req.SetTenantId(tenantId)
 
 			tenantConfig := req.App.GetTenantConfig(req)
-			// console.Log("tenantConfig", tenantConfig)
 
 			if helper.IsNotEmpty(tenantConfig) {
 				req.SetTenant(*tenantConfig)
@@ -120,7 +135,6 @@ func TenantCatchMiddleware(req *Request, res *Response) (int, error) {
 
 	if req.App.Config.HasTenant || req.App.Config.HasTenantCatch {
 		mainDomain := helper.GetMainDomain(host)
-		// console.Error("Tenant", "host:", host, "mainDomain:", mainDomain)
 
 		if helper.IsNotEmpty(mainDomain) {
 			if host != *mainDomain {
@@ -184,6 +198,7 @@ func (y *YekongaData) tokenOptionalPaths() *tokenPaths {
 				y.AppendBaseUrl("download/drive/*"),
 				y.AppendBaseUrl("translations/*"),
 				y.AppendBaseUrl("image/*"),
+				y.AppendBaseUrl("yekonga.io*"),
 			},
 		}
 	})
@@ -203,6 +218,10 @@ func TokenMiddleware(req *Request, res *Response) (int, error) {
 
 	if !isJson {
 		isJson = (strings.Contains(res.request.GetHeader("accept"), "json"))
+	}
+
+	if !isJson {
+		isJson = websocket.IsWebSocketUpgrade(req.HttpRequest)
 	}
 
 	currentPath := req.HttpRequest.URL.Path
@@ -267,29 +286,64 @@ func TokenMiddleware(req *Request, res *Response) (int, error) {
 		if !isValid || helper.IsEmpty(tokenPayloadMap) {
 			if requireValidToken {
 				if !isJson {
-					return http.StatusTemporaryRedirect, errors.New(helper.GetBaseUrl(logoutUrl, domain))
+					if helper.IsIP(domain) {
+						return http.StatusTemporaryRedirect, errors.New(req.App.AppendBaseUrl(logoutUrl))
+					} else {
+						return http.StatusTemporaryRedirect, errors.New(helper.GetBaseUrl(logoutUrl, domain))
+					}
 				}
 
-				return http.StatusTemporaryRedirect, errors.New("Access token invalid")
+				return http.StatusUnauthorized, errors.New("Access token invalid")
 			}
 		}
 
-		if tokenPayload.ExpiresAt.Before(helper.GetTimestamp(nil)) {
-			if requireValidToken {
-				if !isJson {
-					return http.StatusTemporaryRedirect, errors.New(helper.GetBaseUrl("refresh", domain) + "?" + "redirect=" + currentPath)
+		if helper.IsNotEmpty(tokenPayloadMap) {
+			if tokenPayload.ExpiresAt.Before(helper.GetTimestamp(nil)) {
+				if requireValidToken {
+					if !isJson {
+						if helper.IsIP(domain) {
+							return http.StatusTemporaryRedirect, errors.New(req.App.AppendBaseUrl("refresh") + "?" + "redirect=" + currentPath)
+						} else {
+							return http.StatusTemporaryRedirect, errors.New(helper.GetBaseUrl("refresh", domain) + "?" + "redirect=" + currentPath)
+						}
+					}
+
+					return http.StatusUnauthorized, errors.New("Token expired")
 				}
-
-				return http.StatusUnauthorized, errors.New("Token expired")
-			}
-		}
-
-		if domain != tokenPayload.Domain && helper.IsNotEmpty(tokenPayload.Domain) {
-			if !isJson {
-				return http.StatusTemporaryRedirect, errors.New(helper.GetBaseUrl(logoutUrl, domain))
 			}
 
-			return http.StatusUnauthorized, errors.New("Domain mismatch expired")
+			if domain != tokenPayload.Domain {
+				if !helper.MatchPath(currentPath, req.App.AppendBaseUrl("logout")) {
+					requestContext := &RequestContext{
+						App:      req.App,
+						Auth:     req.Auth(),
+						Client:   clientPayload,
+						Request:  req,
+						Response: res,
+					}
+					req.App.clearAuthCookies(requestContext, domain, moduleName)
+					req.App.clearAuthCookies(requestContext, tokenPayload.Domain, moduleName)
+
+					if !isJson {
+						if helper.MatchPath(currentPath, req.App.AppendBaseUrl("logout")) {
+
+							if helper.IsIP(domain) {
+								return http.StatusTemporaryRedirect, errors.New(req.App.AppendBaseUrl("/"))
+							} else {
+								return http.StatusTemporaryRedirect, errors.New(helper.GetBaseUrl("/", domain))
+							}
+						}
+
+						if helper.IsIP(domain) {
+							return http.StatusTemporaryRedirect, errors.New(req.App.AppendBaseUrl(logoutUrl))
+						} else {
+							return http.StatusTemporaryRedirect, errors.New(helper.GetBaseUrl(logoutUrl, domain))
+						}
+					}
+
+					return http.StatusUnauthorized, errors.New("Domain mismatch")
+				}
+			}
 		}
 
 		if req.App.Config.TenantOnly {
@@ -298,8 +352,10 @@ func TokenMiddleware(req *Request, res *Response) (int, error) {
 			}
 		}
 
-		req.SetContext(string(AccessTokenKey), accessToken)
-		req.SetContext(string(TokenPayloadKey), tokenPayload)
+		if helper.IsNotEmpty(tokenPayloadMap) {
+			req.SetContext(string(AccessTokenKey), accessToken)
+			req.SetContext(string(TokenPayloadKey), tokenPayload)
+		}
 
 		if helper.IsNotEmpty(tokenPayload.TenantId) && helper.IsEmpty(req.TenantId()) {
 			req.SetTenantId(tokenPayload.TenantId)

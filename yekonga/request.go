@@ -186,7 +186,13 @@ func (a *ClientPayload) ToJson() string {
 }
 
 func (a *ClientPayload) OriginDomain() string {
-	return helper.ExtractDomain(a.Origin)
+	domain := a.Origin
+
+	if !helper.IsIP(a.Host) && helper.IsNotEmpty(a.Host) {
+		domain = a.Host
+	}
+
+	return helper.ExtractDomain(domain)
 }
 
 // Request represents an HTTP request with additional context
@@ -312,6 +318,16 @@ func (r *Request) Param(name string) string {
 	}
 
 	return r.Params[name]
+}
+
+// ClientIP is the caller's IP address. Proxy headers are trusted only when
+// Security.TrustProxyHeaders is set (see clientIP).
+func (r *Request) ClientIP() string {
+	trust := false
+	if r.App != nil && r.App.Config != nil {
+		trust = r.App.Config.Security.TrustProxyHeaders
+	}
+	return clientIP(r.HttpRequest, trust)
 }
 
 // New query parameter methods for Request
