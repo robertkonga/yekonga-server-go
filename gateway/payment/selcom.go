@@ -205,12 +205,15 @@ func (s *selcom) CreatePayment(ctx context.Context, req PaymentRequest) (*Paymen
 func (s *selcom) PushUSSD(ctx context.Context, req PushRequest) (*PushResponse, error) {
 	fields := []selcomField{
 		{"transid", req.Reference},
-		{"utilityref", firstNonEmpty(req.Description, req.Reference)},
-		{"amount", json.Number(formatAmount(req.Amount, 0))}, // TZS has no minor unit
-		{"vendor", s.cfg.cred(KeyVendor)},
+		// {"utilityref", firstNonEmpty(req.Description, req.Reference)},
+		// {"amount", json.Number(formatAmount(req.Amount, 0))}, // TZS has no minor unit
+		// {"vendor", s.cfg.cred(KeyVendor)},
+		{"order_id", req.Reference},
 		{"msisdn", strings.NewReplacer("+", "", " ", "", "-", "").Replace(req.Phone)},
 	}
-	env, raw, err := s.post(ctx, "/v1/wallet/pushussd", fields)
+
+	// env, raw, err := s.post(ctx, "/v1/wallet/pushussd", fields)
+	env, raw, err := s.post(ctx, "/v1/checkout/selcompesa-payment", fields)
 	if err != nil {
 		return nil, err
 	}
