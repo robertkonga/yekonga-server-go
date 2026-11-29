@@ -32,18 +32,25 @@ type YekongaService struct {
 }
 
 func ServiceSetup(config ServiceConfig, callback ServiceCallback) {
-	logFile, err := setupLogging()
+	// Run the service from the directory of the executed binary so relative
+	// paths (config.json, database.json, ...) resolve the same as a manual run.
+	workingDirectory := executableDirectory()
+
+	// Logs live next to the binary too, not in whatever directory the process
+	// happened to be started from (a service manager usually starts it in "/").
+	logFile, err := setupLogging(filepath.Join(workingDirectory, logDirectory))
 	if err != nil {
 		log.Fatalf("Fatal Error: Could not set up logging: %v", err)
 	}
 	defer logFile.Close()
 
 	svcConfig := &service.Config{
-		Name:        config.Name,
-		DisplayName: config.DisplayName,
-		Description: config.Description,
-		UserName:    config.Username,
-		EnvVars:     config.EnvVars,
+		Name:             config.Name,
+		DisplayName:      config.DisplayName,
+		Description:      config.Description,
+		UserName:         config.Username,
+		EnvVars:          config.EnvVars,
+		WorkingDirectory: workingDirectory,
 	}
 
 	prg := &YekongaService{
@@ -136,7 +143,23 @@ func (p *YekongaService) run() {
 
 }
 
+// logDirectory is the log folder name, created inside the directory of the
+// executed binary.
 const logDirectory = "logs"
+
+// executableDirectory returns the directory holding the running binary, with
+// symlinks resolved. It returns "" when the path cannot be determined, which
+// leaves callers on the current working directory.
+func executableDirectory() string {
+	exePath, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil {
+		exePath = resolved
+	}
+	return filepath.Dir(exePath)
+}
 
 // dailyLogWriter writes to a file in logDirectory named after the current
 // date, transparently rotating to a new file whenever the date changes.
@@ -198,9 +221,9 @@ func (w *dailyLogWriter) Close() error {
 	return nil
 }
 
-// setupLogging initializes the daily log file and the custom loggers.
-func setupLogging() (*dailyLogWriter, error) {
-	w, err := newDailyLogWriter(logDirectory)
+// setupLogging initializes the daily log file in dir and the custom loggers.
+func setupLogging(dir string) (*dailyLogWriter, error) {
+	w, err := newDailyLogWriter(dir)
 	if err != nil {
 		return nil, err
 	}
