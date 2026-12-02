@@ -10,6 +10,7 @@ import (
 	"github.com/robertkonga/yekonga-server-go/config"
 	"github.com/robertkonga/yekonga-server-go/gateway/setting"
 	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/helper/console"
 )
 
 // InfobipProvider handles InfoBip WhatsApp operations
@@ -119,7 +120,10 @@ func (i *InfobipProvider) Send(params setting.SendParams, config *config.Whatsap
 	// Make request
 	apiResponse, err := i.postJSON(url, body, apiKey)
 
+	console.Info("Whatsapp Send apiResponse", string(apiResponse))
 	if err != nil {
+		console.Error("Whatsapp Send Error", err.Error())
+
 		return &setting.SendResponse{
 			Status:  "FAILED",
 			Message: err.Error(),
