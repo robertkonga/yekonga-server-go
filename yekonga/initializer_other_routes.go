@@ -309,7 +309,9 @@ func (y *YekongaData) initializerOtherRoutes() {
 		publicDir, _ := helper.GetPublicPath()
 		file := path.Join(publicDir, "tmp", filename+"."+ext)
 
-		// console.Log(file)
+		if helper.IsNotEmpty(title) {
+			title = title + "." + ext
+		}
 
 		res.Download(file, title)
 	})

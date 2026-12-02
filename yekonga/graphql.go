@@ -612,9 +612,9 @@ func (g *GraphqlAutoBuild) getQueryDownloadField(collection string, foreignKey s
 					listData = helper.GetMapValue(result, "data.list")
 				}
 
-				keysOrder := []string{}
-				// keysOrder, _ := helper.ExtractKeysInOrder(downloadQuery)
-				// console.Success("flatKeys", flatKeys)
+				// keysOrder := []string{}
+				keysOrder, _ := helper.ExtractKeysInOrder(downloadQuery)
+				// console.Success("keysOrder", keysOrder)
 
 				if listData != nil {
 					filename := ""
