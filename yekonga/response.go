@@ -243,6 +243,17 @@ func (res *Response) Json(data interface{}) {
 	res.SetHeader("Content-Type", "application/json")
 	res.ResetHeaders()
 
+	if res.request != nil && res.request.sealer != nil {
+		envelope, err := res.request.sealer.sealJSON(data)
+		if err != nil {
+			// Never fall back to sending the data in plain text.
+			console.Error("endToEndEncryption", err.Error())
+			envelope = map[string]interface{}{"error": "Encryption failed"}
+		}
+
+		data = envelope
+	}
+
 	// json.NewEncoder((*res.httpResponseWriter)).Encode(data)
 	res.Write([]byte(helper.ToJson(data)))
 }

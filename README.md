@@ -34,7 +34,7 @@ A comprehensive, production-ready Go server framework that provides out-of-the-b
 - **App Keys** - Application-level authentication and authorization
 - **CORS Support** - Cross-Origin Resource Sharing configuration
 - **SSL/TLS** - Secure HTTPS connections
-- **End-to-End Encryption** - Optional encryption for sensitive data
+- **End-to-End Encryption** - Optional payload encryption for the GraphQL routes, REST API and socket queries ([details](#end-to-end-encryption))
 
 ### Developer Experience
 - **Configuration Management** - JSON-based configuration
@@ -75,6 +75,7 @@ A comprehensive, production-ready Go server framework that provides out-of-the-b
   - [Network Operations](#network-operations)
   - [Data Validation](#data-validation)
 - [Authentication](#authentication)
+- [End-to-End Encryption](#end-to-end-encryption)
 - [Configuration](#configuration)
 - [Project Structure](#project-structure)
 - [Testing](#testing)
@@ -132,6 +133,7 @@ Create `config.json` in your project root:
     "registerUserOnOtp": true,
     "sendOtpToSmsAndWhatsapp": false,
     "endToEndEncryption": false,
+    "endToEndEncryptionMode": "legacy",
     "authPlaygroundEnable": true,
     "apiPlaygroundEnable": true,
     "enableDashboard": true,
@@ -2133,6 +2135,115 @@ curl -H "X-App-Key: YOUR_APP_KEY" https://api.example.com/api/users
 
 ---
 
+## End-to-End Encryption
+
+With `endToEndEncryption` on, request and response bodies are encrypted on top of HTTPS for:
+
+- the GraphQL routes (`graphql.apiRoute` and `graphql.apiAuthRoute`),
+- the REST API (`/api/:moduleName...`),
+- the socket `graphql-request` / `graphql-response` events.
+
+Everything else (uploads, payment webhooks, sync, `/me`, `/config`, static files, socket broadcasts
+such as `database`) is unchanged.
+
+```json
+{
+  "endToEndEncryption": true,
+  "endToEndEncryptionMode": "session",
+  "authentication": {
+    "secretToken": "YOUR_SECRET_KEY",
+    "cryptoJsKey": "fe1a1915a379f3be5394b64d14794932",
+    "cryptoJsIv": "abcdef9876543210abcdef9876543210"
+  }
+}
+```
+
+### Modes
+
+| | `legacy` (default) | `session` |
+|---|---|---|
+| Algorithm | AES-CBC, PKCS7 padding, key and IV from `authentication.cryptoJsKey` / `cryptoJsIv` (hexadecimal) | ECDH P-256, HKDF-SHA256, AES-256-GCM with a random 12-byte nonce per message |
+| Request body | `{"encrypted": base64(cipher)}` | `{"encrypted": base64(nonce + cipher + tag), "key": base64(client public key)}` |
+| Request with no body | nothing extra | header `X-Yekonga-Encryption-Key: base64(client public key)` |
+| Response body | `{"encrypted": base64(cipher)}` | `{"encrypted": base64(nonce + cipher + tag)}` |
+| Works with | the Node/TypeScript Yekonga servers' CryptoJS clients | the bundled `yekonga.js`, or any client with ECDH and AES-GCM |
+
+**`legacy` is not confidential.** Its key and IV are fixed and are sent to every browser by
+`/config`, so anyone who can load the app can decrypt the traffic. It keeps payloads out of plain
+sight (browser network tabs, proxy logs) and stays compatible with existing clients. Use
+`session` when the content has to stay private from anything between the browser and the server.
+
+In `session` mode the server's P-256 key is derived from `authentication.secretToken`, so all
+instances of a deployment share it and no session store is needed. Its public key is in `/config`
+as `encryptionPublicKey`. The client makes its own key pair and sends the public key (65 bytes,
+uncompressed) with each request. Both sides compute:
+
+```text
+secret = ECDH(own private key, other public key)
+key    = HKDF-SHA256(secret, salt = client public key + server public key, info = "yekonga-e2e-v1", 32 bytes)
+```
+
+The GCM additional data is `yekonga-e2e-v1|req` for requests and `yekonga-e2e-v1|res` for responses.
+
+### What the server enforces
+
+- A JSON body, or a `?query=` in the URL, that is not encrypted is refused with
+  `400 {"error": "Encrypted payload required"}`. The GraphQL playground therefore can't query the
+  API while encryption is on.
+- A cipher that can't be decrypted, and in `session` mode a request without a client key (which
+  includes `legacy` envelopes), is refused with `400`.
+- Refusals are plain JSON. Every other JSON response to an encrypted route is an envelope,
+  errors included.
+- An unusable configuration (key or IV that is not hexadecimal or has the wrong length, an unknown
+  mode, an empty `secretToken` in `session` mode) is logged at startup and the encrypted routes
+  answer `500`. They never fall back to plain text.
+
+Custom routes are not encrypted. Handlers on the encrypted routes read the decrypted body with
+`req.Body()` and answer with `res.Json(...)` as usual.
+
+### Clients
+
+The bundled SDK (`/yekonga/yekonga.js`) encrypts on its own when the server has encryption on:
+
+- `graphql()`, `fetch()` and live queries of a `YekongaServer` app;
+- `window.$ajaxGet`, `$ajaxPost`, `$ajaxRequest`, `$ajaxGraphql` and a JSON `$ajaxUpload`, for
+  requests to an encrypted route. Requests to any other route, and file uploads, go as they are.
+
+The server tells clients which routes it encrypts: `/config` has `encryptionRoutes` (and the SDK
+script sets `window.YekongaServer.encryption.routes`), a list per HTTP method of regular
+expressions on the request path.
+
+The SDK's helper is also available to your own code:
+
+```js
+const encryption = new YekongaEncryption(YekongaEncryption.serverConfig());
+
+const response = await axios.post(url, await encryption.encrypt({ query, variables }), {
+  headers: await encryption.headers(),
+});
+const result = await encryption.decrypt(response.data);
+
+encryption.covers('/api/users', 'GET'); // true when the server encrypts this request
+```
+
+It uses Web Crypto, which browsers only provide on HTTPS and `localhost`.
+
+A CryptoJS client talks to the `legacy` mode like this:
+
+```js
+const key = CryptoJS.enc.Hex.parse(systemConfig.cryptojsKey);
+const iv = CryptoJS.enc.Hex.parse(systemConfig.cryptojsIv);
+
+const body = { encrypted: CryptoJS.AES.encrypt(JSON.stringify({ query, variables }), key, { iv }).toString() };
+const response = await axios.post(url, body);
+const result = JSON.parse(CryptoJS.AES.decrypt(response.data.encrypted, key, { iv }).toString(CryptoJS.enc.Utf8));
+```
+
+Over the socket, the `body` of a `graphql-request` is the same envelope and the `body` of the
+`graphql-response` comes back as one.
+
+---
+
 ## Configuration
 
 YekongaConfig parameters:
@@ -2168,7 +2279,8 @@ YekongaConfig parameters:
 | `environment` | string | Environment (`development`, `staging`, `production`) |
 | `registerUserOnOtp` | bool | Auto-register users on OTP verification |
 | `sendOtpToSmsAndWhatsapp` | bool | Send OTP via SMS and WhatsApp |
-| `endToEndEncryption` | bool | Enable end-to-end encryption |
+| `endToEndEncryption` | bool | Encrypt the payloads of the GraphQL routes, REST API and socket queries (see [End-to-End Encryption](#end-to-end-encryption)) |
+| `endToEndEncryptionMode` | string | `legacy` (default: AES-CBC with `cryptoJsKey`/`cryptoJsIv`) or `session` (ECDH + AES-256-GCM) |
 | `authPlaygroundEnable` | bool | Enable authentication playground |
 | `apiPlaygroundEnable` | bool | Enable API playground |
 | `enableDashboard` | bool | Enable admin dashboard |
@@ -2263,8 +2375,8 @@ YekongaConfig parameters:
 | `saltRound` | int | Bcrypt salt rounds |
 | `algorithm` | string | Encryption algorithm |
 | `tokenSecret` | string | Token signing secret |
-| `cryptoJsKey` | string | CryptoJS encryption key |
-| `cryptoJsIv` | string | CryptoJS initialization vector |
+| `cryptoJsKey` | string | AES key in hexadecimal (32, 48 or 64 characters), used by the `legacy` encryption mode |
+| `cryptoJsIv` | string | AES initialization vector in hexadecimal (32 characters), used by the `legacy` encryption mode |
 
 #### Ports Configuration
 

@@ -212,6 +212,10 @@ type Request struct {
 	authCached bool
 
 	dbCtx context.Context // see DatabaseContext
+
+	// Set when the request came encrypted (endToEndEncryption): its JSON
+	// response is encrypted with it.
+	sealer *payloadSealer
 }
 
 // DatabaseContext is the context this request's database reads run with. It's

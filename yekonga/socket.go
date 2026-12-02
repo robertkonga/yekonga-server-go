@@ -82,15 +82,33 @@ func NewSocketServer(y *YekongaData) *SocketServer {
 
 	root.On("graphql-request", func(c *Client, content interface{}) {
 		data := helper.ToMap[interface{}](content)
-		query := helper.GetMapString(data, "body.query")
-		variables := helper.GetMap(data, "body.variables")
 		listener := helper.GetMapString(data, "listener")
 
-		response := root.App.GraphQL(query, variables, c.Request, c.Response)
+		// With endToEndEncryption the body is an envelope, and so is the reply.
+		sealer, err := root.App.openSocketBody(data)
+		if err != nil {
+			root.EmitToClient(c, "graphql-response", datatype.DataMap{
+				"listener": listener,
+				"body":     datatype.DataMap{"errors": []datatype.DataMap{{"message": err.Error()}}},
+			})
+			return
+		}
+
+		query := helper.GetMapString(data, "body.query")
+		variables := helper.GetMap(data, "body.variables")
+
+		var body interface{} = root.App.GraphQL(query, variables, c.Request, c.Response)
+		if sealer != nil {
+			envelope, err := sealer.sealJSON(body)
+			if err != nil {
+				envelope = map[string]interface{}{"errors": []datatype.DataMap{{"message": "Encryption failed"}}}
+			}
+			body = envelope
+		}
 
 		root.EmitToClient(c, "graphql-response", datatype.DataMap{
 			"listener": listener,
-			"body":     response,
+			"body":     body,
 		})
 		// Yekonga.Cloud.runOnMessage(null, "graphql-request", data);
 	})

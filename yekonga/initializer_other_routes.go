@@ -107,6 +107,13 @@ func (y *YekongaData) GetWebConfig(req *Request) WebConfig {
 	config["tenantId"] = tenantId
 	config["tenantName"] = tenantName
 	config["endToEndEncryption"] = y.Config.EndToEndEncryption
+	if encryption := y.encryptionWebConfig(); encryption != nil {
+		config["endToEndEncryptionMode"] = encryption["mode"]
+		config["encryptionRoutes"] = encryption["routes"]
+		if publicKey, ok := encryption["publicKey"]; ok {
+			config["encryptionPublicKey"] = publicKey
+		}
+	}
 	config["apiRoute"] = y.AppendBaseUrl(y.Config.Graphql.ApiRoute)
 	config["authRoute"] = y.AppendBaseUrl(y.Config.Graphql.ApiAuthRoute)
 	config["googleApiKey"] = y.Config.GoogleApiKey
@@ -381,7 +388,8 @@ func (y *YekongaData) initializerOtherRoutes() {
 			"window.YekongaServer.port = '" + client.Port + "';\n" +
 			"window.YekongaServer.tenantId = '" + helper.GetValueOfString(wetConfig.Config, "tenantId") + "';\n" +
 			"window.YekongaServer.baseUrl = '" + helper.GetValueOfString(wetConfig.Config, "baseUrl") + "';\n" +
-			"window.YekongaServer.graphql = '" + y.AppendBaseUrl(y.Config.Graphql.ApiRoute) + "';"
+			"window.YekongaServer.graphql = '" + y.AppendBaseUrl(y.Config.Graphql.ApiRoute) + "';\n" +
+			"window.YekongaServer.encryption = " + helper.ToJson(y.encryptionWebConfig()) + ";"
 
 		scripts += config + "\n"
 

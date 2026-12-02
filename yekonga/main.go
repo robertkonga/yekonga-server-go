@@ -39,6 +39,7 @@ type StaticConfig struct {
 type Route struct {
 	pattern    string
 	re         *regexp.Regexp // compiled once from pattern in addRoute
+	encrypted  bool           // payloads are encrypted when endToEndEncryption is on
 	paramNames []string
 	handler    Handler
 }
@@ -106,6 +107,8 @@ type YekongaData struct {
 	tenantCache            *lookupCache[tenantRecords]
 	tokenPaths             *tokenPaths
 	tokenPathsOnce         sync.Once
+	encryption             *payloadEncryption // see payloadEncryption()
+	encryptionOnce         sync.Once
 	tenantCatchCache       *lookupCache[*datatype.DataMap]
 	userCache              *lookupCache[*datatype.DataMap]
 	useMultipleDatabases   bool
@@ -187,6 +190,10 @@ func setServerConfigMultiple(config mainConfig.YekongaConfig, databaseStructures
 		Server.sync.loadClocks()
 	}
 	Server.initStorage()
+	if config.EndToEndEncryption {
+		// Report a key that can't be used now, not on the first request.
+		Server.payloadEncryption()
+	}
 	Server.initialize()
 	Server.cronjob = NewCronjob(Server)
 	Server.setNotification()
@@ -460,6 +467,7 @@ func (y *YekongaData) addRoute(method, pattern string, handler Handler) {
 	}
 
 	pattern = y.AppendBaseUrl(pattern)
+	encrypted := y.isEncryptedPattern(pattern)
 	paramNames, normalized := parseRoute(pattern)
 
 	// if strings.Contains(pattern, "/nome") {
@@ -473,6 +481,7 @@ func (y *YekongaData) addRoute(method, pattern string, handler Handler) {
 		re:         regexp.MustCompile(normalized),
 		paramNames: paramNames,
 		handler:    handler,
+		encrypted:  encrypted,
 	})
 }
 
@@ -798,7 +807,7 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("access-control-allow-origin", origin)
 	}
 
-	w.Header().Set("access-control-allow-headers", "content-type, authorization, x-requested-with, x-csrf-token, timezone, upgrade-insecure-requests")
+	w.Header().Set("access-control-allow-headers", "content-type, authorization, x-requested-with, x-csrf-token, timezone, upgrade-insecure-requests, x-yekonga-encryption-key")
 	w.Header().Set("access-control-allow-credentials", "true")
 	w.Header().Set("access-control-allow-methods", "GET, POST, OPTIONS, PUT, PATCH, DELETE")
 	w.Header().Set("keep-alive", "timeout=5, max=98")
@@ -806,6 +815,11 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	defer res.Close()
 	defer y.flushAuditTrail(&req)
+
+	// Decrypt the body first, so the middlewares and the handler see it.
+	if !y.openEncryptedRequest(route, &req, &res) {
+		return
+	}
 
 	// Apply middlewares
 	status, err = MasterKeyMiddleware(&req, &res)

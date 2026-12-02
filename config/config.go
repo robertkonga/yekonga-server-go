@@ -316,6 +316,7 @@ type YekongaConfig struct {
 	RegisterUserOnOtp       bool             `json:"registerUserOnOtp"`       // Register user automatically on OTP verification
 	SendOtpToSmsAndWhatsapp bool             `json:"sendOtpToSmsAndWhatsapp"` // Send OTP via SMS and WhatsApp
 	EndToEndEncryption      bool             `json:"endToEndEncryption"`      // Enable end-to-end encryption
+	EndToEndEncryptionMode  string           `json:"endToEndEncryptionMode"`  // "legacy" (default, CryptoJS AES-CBC) or "session" (ECDH + AES-GCM)
 	AuthPlaygroundEnable    bool             `json:"authPlaygroundEnable"`    // Enable authentication playground
 	ApiPlaygroundEnable     bool             `json:"apiPlaygroundEnable"`     // Enable API playground
 	EnableDashboard         bool             `json:"enableDashboard"`         // Enable admin dashboard
