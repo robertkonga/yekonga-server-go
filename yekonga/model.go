@@ -77,6 +77,7 @@ type DataModel struct {
 	PrimaryKey     string
 	PrimaryName    string
 	HasTenant      bool
+	HasProfile     bool // one of the app's own models with a profileId: scoped to the request's profile (hasTenantProfile)
 	Required       []string
 	Protected      []string
 	DateFields     []string
@@ -239,6 +240,10 @@ func (m *DataModel) initialize(collection string, fields map[string]CollectionFi
 
 		if k == TenantIDKey {
 			m.HasTenant = true
+		}
+
+		if k == ProfileIDKey && !isBuiltInCollection(collection) {
+			m.HasProfile = true
 		}
 
 		field := *m.getDataModelField(k, v)

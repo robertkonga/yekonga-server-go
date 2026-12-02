@@ -106,6 +106,11 @@ func (y *YekongaData) GetWebConfig(req *Request) WebConfig {
 	config["description"] = description
 	config["tenantId"] = tenantId
 	config["tenantName"] = tenantName
+
+	if tenantConfig != nil && tenantConfig.ProfileId != "" {
+		config["profileId"] = tenantConfig.ProfileId
+		config["profileName"] = tenantConfig.ProfileName
+	}
 	config["endToEndEncryption"] = y.Config.EndToEndEncryption
 	if encryption := y.encryptionWebConfig(); encryption != nil {
 		config["endToEndEncryptionMode"] = encryption["mode"]
@@ -248,6 +253,14 @@ func (y *YekongaData) initializerOtherRoutes() {
 		res.Byte([]byte(content))
 	})
 
+	y.Get("/tenant-by-profile/:profileId", func(req *Request, res *Response) {
+		profileId := req.Param("profileId")
+
+		res.Json(datatype.DataMap{
+			"tenantId": y.GetTenantByProfileId(profileId),
+		})
+	})
+
 	y.Get("/tenant", func(req *Request, res *Response) {
 		client := req.Client()
 		host := client.OriginDomain()
@@ -255,9 +268,12 @@ func (y *YekongaData) initializerOtherRoutes() {
 		var domain any
 		var tenantId any
 		var tenantName any
+		var profile *datatype.DataMap
 
 		if req.App.Config.HasTenant {
-			tenant, _ := y.tenantByHost(host)
+			records := y.resolveHost(host)
+			tenant := records.tenant
+			profile = records.profile
 
 			if helper.IsNotEmpty(tenant) {
 				domain = host
@@ -267,11 +283,19 @@ func (y *YekongaData) initializerOtherRoutes() {
 		}
 
 		if helper.IsNotEmpty(tenantId) {
-			res.Json(datatype.DataMap{
+			data := datatype.DataMap{
 				"domain":   domain,
 				"tenantId": tenantId,
 				"name":     tenantName,
-			})
+			}
+
+			// The host is one of the tenant's profiles'.
+			if profile != nil {
+				data["profileId"] = syncRecordId(*profile)
+				data["profileName"] = helper.GetValueOfString(profile, "name")
+			}
+
+			res.Json(data)
 			return
 		}
 

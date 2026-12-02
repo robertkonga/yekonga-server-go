@@ -232,6 +232,8 @@ type TenantConfig struct {
 	TenantId          string     `json:"tenantId"`
 	Domain            string     `json:"domain"`
 	TenantName        string     `json:"tenantName"`
+	ProfileId         string     `json:"profileId,omitempty"`   // Set when the request's host is one of the tenant's profiles' (hasTenantProfile)
+	ProfileName       string     `json:"profileName,omitempty"` // Name of that profile
 	AppName           string     `json:"appName"`
 	BaseUrl           string     `json:"baseUrl"`
 	Description       string     `json:"description"`

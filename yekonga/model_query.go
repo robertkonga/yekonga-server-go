@@ -56,6 +56,7 @@ type DataModelQuery struct {
 	groupByRaw       map[string]interface{}
 	skipBeforeCommit bool
 	skipTenant       bool
+	skipProfile      bool // see SkipProfile
 	// Why a trigger refused the last write, for the client (see VetoReason).
 	vetoReason error
 }
@@ -329,11 +330,17 @@ func (m *DataModelQuery) Create(data datatype.DataMap) interface{} {
 		}
 	}
 
+	m.stampProfileId(data)
+
 	if !m.skipBeforeCommit {
 		var ok bool
 		if data, ok = m.runInputTriggers(BeforeCreateTriggerAllAction, BeforeCreateTriggerAction, data); !ok {
 			return nil
 		}
+	}
+
+	if err := m.hostWriteAllowed(data, CreateInputAction, false); err != nil {
+		return err
 	}
 
 	result, err := m.collection().create(*(m.formatInputData(data, CreateInputAction)))
@@ -366,12 +373,19 @@ func (m *DataModelQuery) Update(data datatype.DataMap, where interface{}) interf
 
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
 
 	if !m.skipBeforeCommit {
 		var ok bool
 		if data, ok = m.runInputTriggers(BeforeUpdateTriggerAllAction, BeforeUpdateTriggerAction, data); !ok {
 			return nil
 		}
+	}
+
+	m.keepProfileId(data)
+
+	if err := m.hostWriteAllowed(data, UpdateInputAction, false); err != nil {
+		return err
 	}
 
 	var auditOldValue *datatype.DataMap
@@ -427,12 +441,19 @@ func (m *DataModelQuery) UpdateMany(data datatype.DataMap, where interface{}) in
 
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
 
 	if !m.skipBeforeCommit {
 		var ok bool
 		if data, ok = m.runInputTriggers(BeforeUpdateTriggerAllAction, BeforeUpdateTriggerAction, data); !ok {
 			return nil
 		}
+	}
+
+	m.keepProfileId(data)
+
+	if err := m.hostWriteAllowed(data, UpdateInputAction, true); err != nil {
+		return err
 	}
 
 	var auditOldValues *[]datatype.DataMap
@@ -505,6 +526,15 @@ func (m *DataModelQuery) Import(data []interface{}, uniqueKeys []string) interfa
 		}
 	}
 
+	if m.getProfileId() != "" {
+		for i := range data {
+			d := helper.ToDataMap(data[i])
+			m.stampProfileId(d)
+
+			data[i] = d
+		}
+	}
+
 	if !m.skipBeforeCommit {
 		triggerBefore := m.runTriggerAction(BeforeCreateTriggerAllAction, data)
 		if v, ok := triggerBefore.(bool); ok && !v {
@@ -521,7 +551,22 @@ func (m *DataModelQuery) Import(data []interface{}, uniqueKeys []string) interfa
 		}
 	}
 
+	if err := m.importHostsAllowed(data); err != nil {
+		return err
+	}
+
 	uniqueKeys = append(uniqueKeys, "_id")
+
+	// A row only updates a record of the caller's own tenant and profile.
+	// (The lookup below has no request, so it used to match, and then
+	// overwrite, another tenant's record with the same unique key.)
+	scope := datatype.DataMap{}
+	if tenantId := m.getTenantId(); helper.IsNotEmpty(tenantId) {
+		scope[TenantIDKey] = helper.ObjectID(tenantId)
+	}
+	if profileId := m.getProfileId(); profileId != "" {
+		scope[ProfileIDKey] = helper.ObjectID(profileId)
+	}
 
 	message := "FAIL"
 	status := false
@@ -570,6 +615,10 @@ ParentLoop:
 			}
 
 			if isUpdate {
+				for key, val := range scope {
+					whereData[key] = val
+				}
+
 				existsData := m.NewInstance().FindOne(whereData)
 				// console.Log("existsData", existsData)
 
@@ -661,6 +710,7 @@ func (m *DataModelQuery) Delete(where interface{}) interface{} {
 
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
 
 	if !m.skipBeforeCommit && !m.runWhereTriggers(BeforeDeleteTriggerAllAction, BeforeDeleteTriggerAction) {
 		return nil
@@ -756,6 +806,7 @@ func (m *DataModelQuery) FindOne(where interface{}) *datatype.DataMap {
 func (m *DataModelQuery) prepareFind(where interface{}) bool {
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
 
 	if m.skipBeforeCommit {
 		return true
@@ -905,6 +956,7 @@ func (m *DataModelQuery) Average(target string, where interface{}) float64 {
 func (m *DataModelQuery) Graph(where interface{}, p *graphql.ResolveParams) interface{} {
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
 
 	ctx, _ := p.Context.Value(RequestContextKey).(*RequestContext)
 	parent := p.Source
@@ -1290,6 +1342,19 @@ func failureMessage(model *DataModelQuery, outcome interface{}, fallback string)
 		return err.Error()
 	}
 	return fallback
+}
+
+// WhereFilters returns the query's where as it stands: what Where and WhereAll
+// were given, with the tenant and profile filters once the query runs. A
+// "...All" trigger reads it to see which records a write is about to change;
+// QueryContext.Filters only carries it for find and delete triggers. The map
+// is the query's own: narrow the query with Where rather than writing to it.
+func (m *DataModelQuery) WhereFilters() datatype.DataMap {
+	if m.where == nil {
+		m.where = make(datatype.DataMap)
+	}
+
+	return m.where
 }
 
 // ClearTenantId removes the tenant filter from the query, including one that

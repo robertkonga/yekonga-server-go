@@ -63,6 +63,7 @@ A comprehensive, production-ready Go server framework that provides out-of-the-b
   - [GraphQL Queries](#graphql-queries)
   - [GraphQL Mutations](#graphql-mutations)
   - [GraphQL Subscriptions](#graphql-subscriptions)
+- [Tenant Profiles](#tenant-profiles)
 - [Offline Sync (Cloud + Edge)](#offline-sync-cloud--edge)
 - [AI](#ai)
 - [Helper Functions Reference](#helper-functions-reference)
@@ -1092,6 +1093,125 @@ app.Get("/products/:id", func(req *yekonga.Request, res *yekonga.Response) {
     res.Json(product)
 })
 ```
+
+---
+
+## Tenant Profiles
+
+With `hasTenant`, each tenant is reached on its own domain. `hasTenantProfile` adds a level below that: a tenant (an agency, say) can have several **profiles** (its brands or branches), each on its own domain. A request on a profile's domain is served as the profile's tenant and bound to that profile.
+
+```json
+{
+  "hasTenant": true,
+  "hasTenantProfile": true
+}
+```
+
+A profile is a record of the built-in `Profile` model with a `tenantId`. Like a tenant, it's found by any of four fields, each holding a full host name:
+
+```go
+app.ModelQuery("Profile").Create(datatype.DataMap{
+    "tenantId":     agencyId,
+    "name":         "Brand A",
+    "subdomain":    "brand-a.agency.com", // a host under the tenant's domain
+    "customDomain": "brand-a.com",        // or the profile's own domain
+})
+```
+
+| Request host | Tenant | Profile |
+|--------------|--------|---------|
+| `agency.com` (the tenant's `domain`, `subdomain`, `customDomain` or `customSubdomain`) | the agency | none |
+| `brand-a.agency.com`, `brand-a.com` (a profile's) | the agency | Brand A |
+| anything else | none: `404 Tenant not found` | none |
+
+In a handler, middleware, trigger or cloud function:
+
+```go
+app.Get("/about", func(req *yekonga.Request, res *yekonga.Response) {
+    tenantId := req.TenantId()   // the agency, on any of its hosts
+    profileId := req.ProfileId() // "" unless the host is one of its profiles'
+    profile := req.Profile()     // the Profile record, or nil
+
+    res.Json(datatype.DataMap{"tenantId": tenantId, "profileId": profileId, "name": profile["name"]})
+})
+```
+
+- `GET /tenant`, `GET /tenant-config` and the web config include `profileId` and `profileName` on a profile's host, so a front end knows where it landed before anyone signs in.
+- Signing in on a profile's domain puts that profile in the access and refresh tokens (`Auth().ProfileID`), whichever profile the user would otherwise sign in with. A token is only valid on the domain it was issued for, so a session on one profile's domain can't be replayed on another's.
+- `req.SetProfile(profile)` binds a request yourself, from an init middleware (`app.Middleware(fn, yekonga.InitMiddleware)`), when the profile comes from something other than the host. Check that the profile belongs to `req.TenantId()` before binding it.
+
+Rules for the hosts:
+
+- Tenants are matched before profiles, so a profile can't take over a tenant's host.
+- The server's own `domain` and `domainAlias` never resolve to a profile.
+- A profile without a `tenantId` (the personal profile every user gets) never resolves.
+- Hosts are cached for `cache.tenantSeconds` (30s by default), misses included. Writes to `Profile` or `Tenant` made through `ModelQuery` clear the cache at once.
+
+### A profile's own settings
+
+A tenant's settings are its `TenantConfig` record. A profile can have a `ProfileConfig` record with the same fields; on that profile's domains, every setting it sets replaces the tenant's. Anything it leaves out stays the tenant's, and the tenant's own domains and its other profiles are unaffected.
+
+```go
+app.ModelQuery("ProfileConfig").Create(datatype.DataMap{
+    "tenantId":     agencyId,
+    "profileId":    brandAId,
+    "defaultTheme": "darkTheme",
+    "lightTheme": map[string]interface{}{
+        "logo":     "/uploads/brand-a.png",
+        "semantic": map[string]interface{}{"primary": "#ff0000"},
+    },
+})
+```
+
+| Setting | On the profile's domains |
+|---------|--------------------------|
+| `lightTheme`, `darkTheme`, `websiteConfig` | merged key by key, however deep: the profile above gets its own logo and primary colour and keeps the rest of the tenant's theme |
+| `defaultTheme`, `language`, `publicCanRegister`, `hasMembership` | the profile's value |
+| `smtp`, `sms`, `whatsapp` | the profile's, taken whole, so one account's credentials are never mixed with another's |
+| `payment` | not overridden: payments use the tenant's gateways |
+
+A setting that is `null`, `""` or an empty object isn't set, so a form saved with a field left blank doesn't blank the tenant's value; `false` is a value. The result is what `req.Tenant()`, `GET /tenant-config`, `/theme.css` and the web config give on that host, so existing front ends pick the profile's theme up without changes. A change to a `ProfileConfig` made through `ModelQuery` applies at once.
+
+Like `TenantConfig`, `ProfileConfig` holds gateway credentials, so it gets the same default `BeforeFind` protection as the other built-in tenant models.
+
+### Who can change a profile's domains
+
+A host belongs to one tenant or one profile. A create or update that gives a profile a host is refused when the host is the server's own, a tenant's or another profile's, and a tenant can't take a host a profile has. Hosts are stored trimmed and in lower case. Hosts can't be set with an import.
+
+From a client (GraphQL, or any query that has the request), giving a profile a host, taking one away, or moving a profile that has hosts to another tenant also needs the caller to be one of:
+
+- the tenant's owner (`Tenant.userId`) or one of its administrators (an active `TenantUser` with role `admin`), for every tenant involved;
+- a system administrator (a user with role `admin`);
+- a request with the master key.
+
+Anyone else gets `only an administrator of the tenant can change a profile's domains`. Everything else about a profile stays editable as before, and saving a form that sends the domain back unchanged isn't a change. Code that runs without a request (`app.ModelQuery("Profile")` in a cron job or at startup) isn't restricted in who, only in which hosts.
+
+Only writes made after `hasTenantProfile` is on are checked. Look for hosts that two records already share before turning it on.
+
+### Data per profile
+
+A model in `database.json` with a `profileId` field is per profile. On a profile's domain it's scoped to that profile the way a model with `tenantId` is scoped to the tenant:
+
+```json
+"products": {
+  "tenantId":  { "type": "ID", "foreignKey": "Tenant.id" },
+  "profileId": { "type": "ID", "foreignKey": "Profile.id" },
+  "name":      { "type": "String" }
+}
+```
+
+| Request host | Reads, updates, deletes | Creates and imports |
+|--------------|-------------------------|---------------------|
+| a profile's (`brand-a.com`) | that profile's records only, whatever `profileId` the client filters by | stamped with that profile, whatever `profileId` the client sends |
+| the tenant's own (`agency.com`) | every profile's records of the tenant | `profileId` as sent |
+
+This covers the generated GraphQL API (relations included) and every `ModelQuery` that has the request: `app.ModelQuery("Product").SetRequest(req, res)` in your own routes, and the queries cloud functions and triggers are handed. An update on a profile's domain can't move a record to another profile.
+
+- Models without a `profileId` (a tenant-wide category list, say) are shared by the tenant's profiles.
+- The framework's own models (`RefreshToken`, `Payment`, `AuditTrail`, ...) are never scoped by profile, though many record a `profileId`.
+- The profile is the one the request landed on, not the signed-in user's: on the tenant's own domain nothing is scoped by profile, whoever is signed in. Limit what a user sees there with permissions or a trigger.
+- `ModelQuery("Product").SetRequest(req, res).SkipProfile()` reads across the tenant's profiles from a profile's domain; `SkipTenant()` implies it. In a trigger, `ClearProfileId()` also removes the filter already added. A query without a request isn't scoped at all.
+- Records created before a model had a `profileId`, or on the tenant's domain without one, belong to no profile: they show on the tenant's domain only.
 
 ---
 
@@ -2289,6 +2409,7 @@ YekongaConfig parameters:
 | `columnNamingConvention` | string | Column naming convention |
 | `namingConventionOptions` | []string | Available naming conventions |
 | `databasePrefix` | string | When set, collections are stored in `<databasePrefix>_<group>` databases on the `database` connection, e.g. `yekonga_authorizations`, `yekonga_tenants`, `yekonga_app` (built-in groups: `authorizations`, `tenants`, `tenant_catches`, `billing`, `payments`, `extra`, `sync`; the collections in `database.json`: `app`); empty = everything in `database.databaseName` |
+| `hasTenantProfile` | bool | With `hasTenant`: a tenant's profiles can have their own domains; see [Tenant Profiles](#tenant-profiles) |
 | `public` | []string | Public routes/actions |
 | `cloud` | string | Cloud provider name |
 | `logFile` | string | Log file path |

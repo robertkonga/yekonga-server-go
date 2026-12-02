@@ -56,6 +56,27 @@ var DefaultTenantDatabaseStructure DatabaseStructure = DatabaseStructure{
 	},
 }
 
+// DefaultTenantProfileDatabaseStructure is added with Config.HasTenantProfile.
+var DefaultTenantProfileDatabaseStructure DatabaseStructure = DatabaseStructure{
+	// A profile's own settings. Each one that is set replaces the tenant's
+	// (TenantConfigs) on that profile's domains, so every default is nil.
+	"ProfileConfigs": map[string]CollectionFieldConfig{
+		"id":                {Kind: "ID", DefaultValue: nil, Required: false},
+		"tenantId":          {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":         {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
+		"lightTheme":        {Kind: "Any", DefaultValue: nil, Required: false},
+		"darkTheme":         {Kind: "Any", DefaultValue: nil, Required: false},
+		"defaultTheme":      {Kind: "String", DefaultValue: nil, Required: false},
+		"smtp":              {Kind: "Any", DefaultValue: nil, Required: false},
+		"sms":               {Kind: "Any", DefaultValue: nil, Required: false},
+		"whatsapp":          {Kind: "Any", DefaultValue: nil, Required: false},
+		"publicCanRegister": {Kind: "Any", DefaultValue: nil, Required: false}, // true or false; Any so that unset stays nil
+		"hasMembership":     {Kind: "Any", DefaultValue: nil, Required: false}, // true or false; Any so that unset stays nil
+		"websiteConfig":     {Kind: "Any", DefaultValue: nil, Required: false},
+		"language":          {Kind: "String", DefaultValue: nil, Required: false},
+	},
+}
+
 var DefaultTenantCatchDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"TenantCatches": map[string]CollectionFieldConfig{
 		"id":       {Kind: "ID", DefaultValue: nil, Required: false},
@@ -119,24 +140,26 @@ var DefaultAuthDatabaseStructure DatabaseStructure = DatabaseStructure{
 		"updatedAt":     {Kind: "Date", DefaultValue: "now", Required: false},
 	},
 	"Profiles": map[string]CollectionFieldConfig{
-		"id":          {Kind: "ID", DefaultValue: nil, Required: false},
-		"tenantId":    {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
-		"userId":      {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "User", Key: "id"}},
-		"name":        {Kind: "String", DefaultValue: nil, Required: false},
-		"description": {Kind: "String", DefaultValue: nil, Required: false},
-		"profileUrl":  {Kind: "URL", DefaultValue: nil, Required: false},
-		"type":        {Kind: "String", DefaultValue: nil, Required: false, Options: []string{"admin", "manager", "user"}},
-		"address":     {Kind: "String", DefaultValue: nil, Required: false},
-		"email":       {Kind: "String", DefaultValue: nil, Required: false},
-		"phone":       {Kind: "String", DefaultValue: nil, Required: false},
-		"website":     {Kind: "String", DefaultValue: nil, Required: false},
-		"domain":      {Kind: "String", DefaultValue: nil, Required: false},
-		"subdomain":   {Kind: "String", DefaultValue: nil, Required: false},
-		"language":    {Kind: "String", DefaultValue: "en", Required: false},
-		"isPrivate":   {Kind: "Boolean", DefaultValue: false, Required: false},
-		"isApproved":  {Kind: "Boolean", DefaultValue: false, Required: false},
-		"status":      {Kind: "String", DefaultValue: "active", Required: false, Options: []string{"active", "inactive"}},
-		"deletedAt":   {Kind: "Date", DefaultValue: "now", Required: false},
+		"id":              {Kind: "ID", DefaultValue: nil, Required: false},
+		"tenantId":        {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"userId":          {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "User", Key: "id"}},
+		"name":            {Kind: "String", DefaultValue: nil, Required: false},
+		"description":     {Kind: "String", DefaultValue: nil, Required: false},
+		"profileUrl":      {Kind: "URL", DefaultValue: nil, Required: false},
+		"type":            {Kind: "String", DefaultValue: nil, Required: false, Options: []string{"admin", "manager", "user"}},
+		"address":         {Kind: "String", DefaultValue: nil, Required: false},
+		"email":           {Kind: "String", DefaultValue: nil, Required: false},
+		"phone":           {Kind: "String", DefaultValue: nil, Required: false},
+		"website":         {Kind: "String", DefaultValue: nil, Required: false},
+		"domain":          {Kind: "String", DefaultValue: nil, Required: false, Index: true},
+		"subdomain":       {Kind: "String", DefaultValue: nil, Required: false, Index: true},
+		"customDomain":    {Kind: "String", DefaultValue: nil, Required: false, Index: true},
+		"customSubdomain": {Kind: "String", DefaultValue: nil, Required: false, Index: true},
+		"language":        {Kind: "String", DefaultValue: "en", Required: false},
+		"isPrivate":       {Kind: "Boolean", DefaultValue: false, Required: false},
+		"isApproved":      {Kind: "Boolean", DefaultValue: false, Required: false},
+		"status":          {Kind: "String", DefaultValue: "active", Required: false, Options: []string{"active", "inactive"}},
+		"deletedAt":       {Kind: "Date", DefaultValue: "now", Required: false},
 	},
 	"ProfileUsers": map[string]CollectionFieldConfig{
 		"id":        {Kind: "ID", DefaultValue: nil, Required: false},
@@ -173,6 +196,7 @@ var DefaultAuthDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"UserDevices": map[string]CollectionFieldConfig{
 		"id":         {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":   {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":  {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"userId":     {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "User", Key: "id"}},
 		"deviceUuid": {Kind: "String", DefaultValue: nil, Required: false},
 		"type":       {Kind: "Any", DefaultValue: nil, Required: false},
@@ -183,6 +207,7 @@ var DefaultAuthDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"UserDeviceCommands": map[string]CollectionFieldConfig{
 		"id":           {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":     {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":    {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"userDeviceId": {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "UserDevice", Key: "id"}},
 		"deviceUuid":   {Kind: "String", DefaultValue: nil, Required: false},
 		"action":       {Kind: "String", DefaultValue: nil, Required: false},
@@ -343,6 +368,7 @@ var DefaultPaymentDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"Payments": map[string]CollectionFieldConfig{
 		"id":                {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":          {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":         {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"provider":          {Kind: "String", DefaultValue: nil, Required: false},
 		"providerConfig":    {Kind: "String", DefaultValue: "default", Required: false, Options: []string{"default", "tenant"}}, // whose gateway account the payment runs on
 		"providerReference": {Kind: "String", DefaultValue: nil, Required: false},
@@ -381,6 +407,7 @@ var DefaultPaymentDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"PaymentProviderRequests": map[string]CollectionFieldConfig{
 		"id":                {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":          {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":         {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"paymentId":         {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Payment", Key: "id"}},
 		"provider":          {Kind: "String", DefaultValue: nil, Required: false},
 		"action":            {Kind: "String", DefaultValue: nil, Required: false, Options: []string{"createPayment"}},
@@ -398,6 +425,7 @@ var DefaultPaymentDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"PaymentAllocations": map[string]CollectionFieldConfig{
 		"id":              {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":        {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":       {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"paymentId":       {Kind: "String", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Payments", Key: "id"}},
 		"invoiceId":       {Kind: "String", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Invoice", Key: "id"}},
 		"amountAllocated": {Kind: "Float", DefaultValue: 0, Required: false},
@@ -495,8 +523,8 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"Reports": map[string]CollectionFieldConfig{
 		"id":          {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":    {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
-		"userId":      {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "User", Key: "id"}},
 		"profileId":   {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
+		"userId":      {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "User", Key: "id"}},
 		"name":        {Kind: "String", DefaultValue: nil, Required: false},
 		"description": {Kind: "String", DefaultValue: nil, Required: false},
 		"data":        {Kind: "Any", DefaultValue: nil, Required: false},
@@ -521,6 +549,7 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"ChatGroupMembers": map[string]CollectionFieldConfig{
 		"id":              {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":        {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":       {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"reference":       {Kind: "ID", DefaultValue: nil, Required: false},
 		"userId":          {Kind: "ID", DefaultValue: nil, Required: false},
 		"userReferenceId": {Kind: "ID", DefaultValue: nil, Required: false},
@@ -533,6 +562,7 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"ChatMessages": map[string]CollectionFieldConfig{
 		"id":                {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":          {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":         {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"chatGroupId":       {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "ChatGroup"}},
 		"chatGroupMemberId": {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "ChatGroupMember", Key: "id"}},
 		"content":           {Kind: "String", DefaultValue: nil, Required: false},
@@ -544,6 +574,7 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"ChatMessageStates": map[string]CollectionFieldConfig{
 		"id":                {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":          {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId":         {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"chatMessageId":     {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "ChatMessage", Key: "id"}},
 		"chatGroupMemberId": {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "ChatGroupMember", Key: "id"}},
 		"sent":              {Kind: "Boolean", DefaultValue: false, Required: false},
@@ -558,6 +589,7 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"CustomForms": {
 		"id":                 {Kind: "ID"},
 		"tenantId":           {Kind: "ID", DefaultValue: nil, Required: false},
+		"profileId":          {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"parentCustomFormId": {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "CustomForms", Key: "id"}},
 		"entity":             {Kind: "String", Options: []string{"order", "customer", "outlet"}},
 		"position":           {Kind: "Integer", DefaultValue: 0, Required: false},
@@ -604,6 +636,7 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"CustomFormOptions": {
 		"id":           {Kind: "ID"},
 		"tenantId":     {Kind: "ID", DefaultValue: nil, Required: false},
+		"profileId":    {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"customFormId": {Kind: "ID", ForeignKey: CollectionFieldConfigForeignKey{Model: "CustomForms", Key: "id"}},
 		"value":        {Kind: "String", DefaultValue: nil, Required: false},
 		"name":         {Kind: "String", DefaultValue: nil, Required: false},
@@ -617,6 +650,7 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"EnabledCustomForms": {
 		"id":             {Kind: "ID"},
 		"tenantId":       {Kind: "ID", DefaultValue: nil, Required: false},
+		"profileId":      {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"customFormId":   {Kind: "ID", ForeignKey: CollectionFieldConfigForeignKey{Model: "CustomForms", Key: "id"}},
 		"isPublicHidden": {Kind: "Boolean", DefaultValue: false, Required: false},
 		"isMandatory":    {Kind: "Boolean", DefaultValue: false, Required: false},
@@ -626,6 +660,7 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"CustomFormSubmissions": {
 		"id":        {Kind: "ID"},
 		"tenantId":  {Kind: "ID", DefaultValue: nil, Required: false},
+		"profileId": {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"userId":    {Kind: "ID", DefaultValue: nil, Required: false},
 		"createdAt": {Kind: "Datetime", DefaultValue: "now"},
 		"updatedAt": {Kind: "Datetime", DefaultValue: "now", Required: false},
@@ -633,6 +668,7 @@ var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
 	"CustomFormValues": {
 		"id":                     {Kind: "ID"},
 		"tenantId":               {Kind: "ID", DefaultValue: nil, Required: false},
+		"profileId":              {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}},
 		"userId":                 {Kind: "ID", DefaultValue: nil},
 		"customFormSubmissionId": {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "CustomFormSubmissions", Key: "id"}},
 		"customFormId":           {Kind: "ID", ForeignKey: CollectionFieldConfigForeignKey{Model: "CustomForms", Key: "id"}},

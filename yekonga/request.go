@@ -153,6 +153,7 @@ func (a *TokenPayload) ToJson() string {
 
 type ClientPayload struct {
 	TenantId  interface{} `json:"tenantId"`
+	ProfileId string      `json:"profileId"` // Profile the request's host belongs to, "" on any other host; see Request.ProfileId
 	Origin    string      `json:"origin"`
 	Host      string      `json:"host"`
 	Port      string      `json:"port"`
@@ -166,6 +167,7 @@ type ClientPayload struct {
 func (a *ClientPayload) ToMap() map[string]interface{} {
 	result := map[string]interface{}{
 		"tenantId":  a.TenantId,
+		"profileId": a.ProfileId,
 		"origin":    a.Origin,
 		"host":      a.Host,
 		"port":      a.Port,
@@ -472,6 +474,57 @@ func (r *Request) Tenant() config.TenantConfig {
 
 func (r *Request) SetTenant(tenant config.TenantConfig) {
 	r.SetContext(string(CurrentTenantConfig), tenant)
+}
+
+// Profile is the Profile record the request's host belongs to, when the
+// request came in on one of a tenant's profiles' domains
+// (Config.HasTenantProfile). It's nil on any other host, the tenant's own
+// domains included. Each call gets its own copy.
+//
+// This is where the request landed, not who is signed in: for the signed-in
+// user's profile see Auth().ProfileID.
+func (r *Request) Profile() datatype.DataMap {
+	data, exists := r.lookupContext(string(CurrentProfile))
+	if !exists {
+		return nil
+	}
+
+	profile, ok := data.(datatype.DataMap)
+	if !ok || profile == nil {
+		return nil
+	}
+
+	profileCopy := make(datatype.DataMap, len(profile))
+	for k, v := range profile {
+		profileCopy[k] = v
+	}
+
+	return profileCopy
+}
+
+// ProfileId is the id of Profile(), or "" when the request's host isn't a
+// profile's.
+func (r *Request) ProfileId() string {
+	data, exists := r.lookupContext(string(CurrentProfile))
+	if !exists {
+		return ""
+	}
+
+	profile, _ := data.(datatype.DataMap)
+
+	return syncRecordId(profile)
+}
+
+// SetProfile binds the request to profile, as TenantCatchMiddleware does for
+// a profile's host. An init middleware can call it to bind requests by
+// something other than the host (a header, a path prefix).
+func (r *Request) SetProfile(profile datatype.DataMap) {
+	r.SetContext(string(CurrentProfile), profile)
+
+	if client := r.Client(); client != nil {
+		client.ProfileId = syncRecordId(profile)
+		r.SetContext(string(ClientPayloadKey), *client)
+	}
 }
 
 func (r *Request) Token() string {

@@ -521,6 +521,10 @@ func newDatabaseStructure(extraDatabaseStructure DatabaseStructure, config *conf
 	if config.HasTenant {
 		addDefaults(tenantDatabaseGroup, DefaultTenantDatabaseStructure)
 
+		if config.HasTenantProfile {
+			addDefaults(tenantDatabaseGroup, DefaultTenantProfileDatabaseStructure)
+		}
+
 		if config.HasTenantBilling {
 			addDefaults(billingDatabaseGroup, DefaultBillingDatabaseStructure)
 			addDefaults(paymentDatabaseGroup, DefaultPaymentDatabaseStructure)

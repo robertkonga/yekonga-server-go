@@ -308,6 +308,7 @@ type YekongaConfig struct {
 	HasTenantBilling        bool             `json:"hasTenantBilling"`        // Enable tenant billing features
 	HasPaymentModule        bool             `json:"hasPaymentModule"`        // Enable the Payment models without tenant billing (tenant billing already includes them)
 	HasTenantCatch          bool             `json:"hasTenantCatch"`          // Enable tenant catch for domain-based tenant resolution
+	HasTenantProfile        bool             `json:"hasTenantProfile"`        // With hasTenant: a tenant's Profiles can have their own domains; a request on one is served as that tenant and bound to the profile
 	SecureAuthentication    bool             `json:"secureAuthentication"`    // Enable or disable secure authentication
 	IsAuthorizationServer   bool             `json:"isAuthorizationServer"`   // Designate as an authorization server
 	AuthorizeTenantUserOnly bool             `json:"authorizeTenantUserOnly"` // Restrict authorization to tenant users only

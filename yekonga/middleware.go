@@ -100,9 +100,12 @@ func TenantCatchMiddleware(req *Request, res *Response) (int, error) {
 	host := client.OriginDomain()
 
 	var tenantId interface{}
+	var profile *datatype.DataMap
 
 	if req.App.Config.HasTenant {
-		tenant, _ := req.App.tenantByHost(host)
+		records := req.App.resolveHost(host)
+		tenant := records.tenant
+		profile = records.profile
 
 		if tenant != nil {
 			tenantId = helper.GetValueOfString(tenant, "_id")
@@ -151,6 +154,11 @@ func TenantCatchMiddleware(req *Request, res *Response) (int, error) {
 
 		req.SetTenantId(tenantId)
 		req.SetContext(string(ClientPayloadKey), client)
+
+		// The host is one of the tenant's profiles': bind the request to it.
+		if profile != nil {
+			req.SetProfile(*profile)
+		}
 	}
 
 	return http.StatusOK, nil
@@ -197,6 +205,7 @@ func (y *YekongaData) tokenOptionalPaths() *tokenPaths {
 				y.AppendBaseUrl("download/*"),
 				y.AppendBaseUrl("download/drive/*"),
 				y.AppendBaseUrl("translations/*"),
+				y.AppendBaseUrl("tenant-by-profile/*"),
 				y.AppendBaseUrl("image/*"),
 				y.AppendBaseUrl("yekonga.io*"),
 			},

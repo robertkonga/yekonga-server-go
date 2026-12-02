@@ -141,6 +141,53 @@ func TestInvalidateCaches(t *testing.T) {
 	}
 }
 
+func TestProfileWritesInvalidateHostsOnlyWithTenantProfiles(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		y := newTestCacheServer(mainConfig.YekongaConfig{HasTenantProfile: enabled})
+		y.tenantCache.set("host", tenantRecords{})
+		y.invalidateCaches(profileModelName)
+
+		// Every new user gets a profile, so without the feature a profile
+		// write must leave the hosts cached.
+		if _, cached := y.tenantCache.get("host"); cached == enabled {
+			t.Errorf("hasTenantProfile=%v: host still cached after a Profile write = %v, want %v", enabled, cached, !enabled)
+		}
+	}
+}
+
+func TestResolveHostServesCachedProfile(t *testing.T) {
+	y := newTestCacheServer(mainConfig.YekongaConfig{HasTenantProfile: true})
+	tenant := &datatype.DataMap{"_id": "t1"}
+	profile := &datatype.DataMap{"_id": "p1", "tenantId": "t1"}
+
+	y.tenantCache.set("brand.example.com", tenantRecords{tenant: tenant, profile: profile})
+
+	// y.models is empty, so a cache miss would panic on the nil model query.
+	if got := y.resolveHost("brand.example.com"); got.tenant != tenant || got.profile != profile {
+		t.Errorf("resolveHost = %+v, want the cached tenant and profile", got)
+	}
+}
+
+func TestProfileByHostGuards(t *testing.T) {
+	cfg := mainConfig.YekongaConfig{HasTenantProfile: true, Domain: "app.example.com", DomainAlias: []string{"www.example.com"}}
+
+	// None of these may reach the database (y.models is empty, so a query
+	// would panic): the server's own hosts never resolve to a profile, and
+	// nothing does with the feature off.
+	y := newTestCacheServer(cfg)
+	for _, host := range []string{"", "app.example.com", "APP.example.com", "www.example.com"} {
+		if tenant, profile := y.profileByHost(host); tenant != nil || profile != nil {
+			t.Errorf("profileByHost(%q) resolved", host)
+		}
+	}
+
+	cfg.HasTenantProfile = false
+	y = newTestCacheServer(cfg)
+	if tenant, profile := y.profileByHost("brand.example.com"); tenant != nil || profile != nil {
+		t.Error("profileByHost resolved with hasTenantProfile off")
+	}
+}
+
 func TestCachedLookupsServeHits(t *testing.T) {
 	y := newTestCacheServer(mainConfig.YekongaConfig{})
 	tenant := &datatype.DataMap{"_id": "t1"}

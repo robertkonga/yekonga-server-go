@@ -67,6 +67,7 @@ const (
 	TokenPayloadKey     ContextKey = "tokenPayload"
 	CurrentTenantId     ContextKey = "currentTenantId"
 	CurrentTenantConfig ContextKey = "currentTenantConfig"
+	CurrentProfile      ContextKey = "currentProfile"
 	RequestKey          ContextKey = "requestObject"
 	YekongaKey          ContextKey = "yekongaObject"
 	RequestContextKey   ContextKey = "requestContext"
