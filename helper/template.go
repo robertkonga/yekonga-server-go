@@ -87,7 +87,7 @@ func GetWhatsappContent(templateName string, data map[string]interface{}) string
 }
 
 // getEmailContent reads a template file, processes it, and wraps it in a layout
-func GetEmailContent(layout, templateName string, data map[string]interface{}) string {
+func GetEmailContent(layout, templateName string, data map[string]interface{}, tenant config.TenantConfig) string {
 	content := contentFile(templateName, "mail", ".html")
 	content = TextTemplate(content, data, nil)
 
@@ -100,19 +100,22 @@ func GetEmailContent(layout, templateName string, data map[string]interface{}) s
 	}
 
 	// Assuming getEmailLayout is defined elsewhere
-	return GetEmailLayout(layout, content, data)
+	return GetEmailLayout(layout, content, data, tenant)
 }
 
 // getEmailLayout processes an email layout template with content and server.Configuration data
-func GetEmailLayout(layout, content string, data map[string]interface{}) string {
+func GetEmailLayout(layout, content string, data map[string]interface{}, tenant config.TenantConfig) string {
 	dirname := GetDirectoryPath()
 	temp := ""
 	domain := ""
 	if v, ok := data["domain"].(string); ok {
 		domain = v
 	}
+	if domain == "" {
+		domain = tenant.Domain
+	}
 	website := GetBaseUrl("", domain) // Assuming getBaseUrl is defined elsewhere
-	logo := website + "/img/mail/@notificationId/logo.png"
+	logo := strings.TrimSuffix(website, "/") + "/img/mail/@notificationId/logo.png"
 	appName := config.Config.AppName
 	year := ToTimestampString(nil, "2006") // Go uses "2006" for YYYY
 	primaryColor := "#306da7"
@@ -131,6 +134,39 @@ func GetEmailLayout(layout, content string, data map[string]interface{}) string 
 		if IsNotEmpty(config.Config.Branding.DarkBackgroundColor) {
 			darkBackgroundColor = config.Config.Branding.DarkBackgroundColor
 		}
+	}
+
+	// The tenant's own values go over the server's, each only when it is set.
+	// tenant is empty when the request's host isn't a tenant's.
+	if tenant.BaseUrl != "" {
+		website = tenant.BaseUrl
+	}
+
+	// With no logo of the tenant's, its logoUrl is the bare base URL, which
+	// ends with "/": not a logo.
+	if tenant.LogoUrl != "" && !strings.HasSuffix(tenant.LogoUrl, "/") {
+		logo = tenant.LogoUrl
+	}
+
+	// On a profile's domain the branding is the profile's, so the name is too.
+	if tenant.ProfileName != "" {
+		appName = tenant.ProfileName
+	} else if tenant.TenantName != "" {
+		appName = tenant.TenantName
+	}
+
+	if v := string(tenant.LightTheme.Semantic.Primary); v != "" {
+		primaryColor = v
+	}
+
+	if v := string(tenant.LightTheme.Semantic.Secondary); v != "" {
+		secondaryColor = v
+	}
+
+	if tenant.DarkBackground != "" {
+		darkBackgroundColor = tenant.DarkBackground
+	} else if v := string(tenant.DarkTheme.Background.Body); v != "" {
+		darkBackgroundColor = v
 	}
 
 	if layout != "" {
@@ -156,25 +192,30 @@ func GetEmailLayout(layout, content string, data map[string]interface{}) string 
 	}
 
 	if temp == "" || strings.TrimSpace(temp) == "" {
-		filePath := filepath.Join(dirname, "assets/mail/email.html")
-		data, err := os.ReadFile(filePath)
+		filePath := filepath.Join("static/mail/email.html")
+		data, err := StaticFS.ReadFile(filePath)
 		if err != nil {
 			// Log error (replace with proper logging if needed)
 			println("Error reading default email template:", err.Error())
-			return ""
 		}
 		temp = string(data)
 	}
 
 	htmlContent := TextTemplate(temp, map[string]interface{}{
 		"content":             content,
+		"name":                data["name"],
 		"logo":                logo,
+		"logoUrl":             logo,
 		"website":             website,
 		"appName":             appName,
 		"year":                year,
 		"primaryColor":        primaryColor,
 		"secondaryColor":      secondaryColor,
 		"darkBackgroundColor": darkBackgroundColor,
+		"tenantName":          tenant.TenantName,
+		"address":             tenant.Address,
+		"email":               tenant.Email,
+		"phone":               tenant.Phone,
 	}, nil)
 
 	return htmlContent
@@ -182,6 +223,7 @@ func GetEmailLayout(layout, content string, data map[string]interface{}) string 
 
 func contentFile(templateName string, category string, ext string) string {
 	var staticPath = path.Join("static", category, templateName+ext)
+
 	templateByte, err := StaticFS.ReadFile(staticPath)
 
 	if err != nil {

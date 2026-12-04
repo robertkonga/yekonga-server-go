@@ -113,6 +113,7 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 	var user *datatype.DataMap
 	var username string
 	var tenant = req.Tenant()
+	var client = req.Client()
 
 	if v, ok := value.(string); ok {
 		username = v
@@ -232,11 +233,15 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 		}
 
 		if helper.IsNotEmpty(user) {
+			extraParams := make(map[string]any)
+
 			var message = otpCode
 			var whatsapp string
 			var phone string
 			var email string
 			userId := helper.GetValueOfString(user, "userId")
+
+			(*user)["domain"] = client.OriginDomain()
 
 			if helper.IsPhone(username) {
 				if usernameType == "whatsapp" {
@@ -248,7 +253,7 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 				}
 			} else if helper.IsEmail(username) {
 				email = username
-				message = helper.GetEmailContent("", "otp", *user)
+				message = helper.GetEmailContent("", "otp", *user, tenant)
 			}
 
 			y.Notify(&NotifiedUser{
@@ -261,6 +266,7 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 				Text:     message,
 				HTML:     message,
 				Whatsapp: message,
+				Params:   extraParams,
 			})
 		}
 	}

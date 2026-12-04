@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/console"
 )
 
 // NotifiedUser represents the user data structure
@@ -31,6 +30,7 @@ type NotificationParams struct {
 	ModuleName    string
 	ReferenceID   *string
 	ReferenceName *string
+	Params        map[string]any
 }
 
 // NotificationBody represents the body for the notification request
@@ -61,9 +61,9 @@ func (y *YekongaData) Notify(user *NotifiedUser, params NotificationParams) erro
 	}
 
 	modelName := "Notification"
-	console.Warn("Notify.user", user)
-	console.Warn("Notify.text", params.Text)
-	console.Warn("Notify.whatsapp", params.Whatsapp)
+	// console.Warn("Notify.user", user)
+	// console.Warn("Notify.text", params.Text)
+	// console.Warn("Notify.HTML", params)
 
 	// Common notification body
 	body := NotificationBody{
