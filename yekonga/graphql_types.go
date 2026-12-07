@@ -445,6 +445,38 @@ var ConfirmTokenResponseType = graphql.NewObject(graphql.ObjectConfig{
 	},
 })
 
+// AccountProfileType is one of the profiles a signed-in user can work as.
+var AccountProfileType = graphql.NewObject(graphql.ObjectConfig{
+	Name: "AccountProfile",
+	Fields: graphql.Fields{
+		"id": &graphql.Field{
+			Type: graphql.String,
+		},
+		"tenantId": &graphql.Field{
+			Type: graphql.String,
+		},
+		"name": &graphql.Field{
+			Type: graphql.String,
+		},
+		"description": &graphql.Field{
+			Type: graphql.String,
+		},
+		"type": &graphql.Field{
+			Type: graphql.String,
+		},
+		"profileUrl": &graphql.Field{
+			Type: graphql.String,
+		},
+		// "owner", "admin" (of the tenant), or the role of the membership.
+		"role": &graphql.Field{
+			Type: graphql.String,
+		},
+		"isCurrent": &graphql.Field{
+			Type: graphql.Boolean,
+		},
+	},
+})
+
 var UserProfileType = graphql.NewObject(graphql.ObjectConfig{
 	Name: "Profile",
 	Fields: graphql.Fields{
@@ -571,6 +603,10 @@ var UserProfileType = graphql.NewObject(graphql.ObjectConfig{
 		},
 		"profileName": &graphql.Field{
 			Type: graphql.String,
+		},
+		// The profiles the session can be on; switchAccount moves it.
+		"profiles": &graphql.Field{
+			Type: graphql.NewList(AccountProfileType),
 		},
 		"updatedAt": &graphql.Field{
 			Type: ScalarDateType,

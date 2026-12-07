@@ -393,6 +393,10 @@ func (y *YekongaData) refreshTokenProcess(req *Request, res *Response, refreshTo
 					permissions := y.GetUserPermission(tenantId, userId, moduleName)
 
 					if tokenDomain == domain {
+						// The session stays on its profile for as long as the
+						// user still has it.
+						profileId = y.keptProfileId(req, userId, profileId)
+
 						accessTokenExpireTime := y.Config.AccessTokenExpireTime
 						if accessTokenExpireTime <= 0 {
 							accessTokenExpireTime = 15 // default 15 minutes

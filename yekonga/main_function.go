@@ -390,18 +390,7 @@ func (y *YekongaData) GetUser(value interface{}, canCreate bool) *datatype.DataM
 		profile := y.ModelQuery(profileModelName).SkipBeforeCommit().Where("userId", userId).FindOne(nil)
 
 		if helper.IsEmpty(profile) {
-			result := y.ModelQuery(profileModelName).SkipBeforeCommit().Create(datatype.DataMap{
-				"userId":    userId,
-				"tenantId":  tenantId,
-				"name":      "Private Profile",
-				"updatedAt": helper.GetTimestamp(nil),
-				"createdAt": helper.GetTimestamp(nil),
-			})
-
-			if helper.IsNotEmpty(result) {
-				p := helper.ToDataMap(result)
-				profile = &p
-			}
+			profile = y.personalProfile(userId, tenantId)
 		}
 
 		if helper.IsNotEmpty(profile) {
@@ -583,14 +572,11 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 	tenantId := req.Request.TenantId()
 
 	const userModelName = "User"
-	const profileModelName = "Profile"
-	const profileUserModelName = "ProfileUser"
 	var profile *datatype.DataMap
 	var userId string = input.UserID
 
 	user := y.GetUser(datatype.DataMap{"userId": userId, "tenantId": tenantId}, false)
 
-	profileIds := GetProfileIds(y, userId)
 	publicKeys := []string{
 		"id",
 		"dateOfBirth",
@@ -618,6 +604,7 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 		"profileRole",
 		"profileName",
 		"profileId",
+		"profiles",
 		"isAdmin",
 		"isManager",
 		"additionalFields",
@@ -626,32 +613,12 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 
 	filteredData := datatype.DataMap{}
 
-	if helper.IsNotEmpty(input.ProfileID) && helper.Contains(profileIds, input.ProfileID) {
-		profile = y.ModelQuery(profileModelName).SkipBeforeCommit().Where("id", input.ProfileID).FindOne(nil)
-	}
-
-	if helper.IsEmpty(profile) {
-		profile = y.ModelQuery(profileModelName).SkipBeforeCommit().Where("userId", userId).FindOne(nil)
-
-		if helper.IsEmpty(profile) {
-			// Not an owner of any profile: sign in with one they're a member
-			// of. (The profileUser record itself used to be taken for the
-			// profile, putting its id in the token as the profile id.)
-			profileUser := y.ModelQuery(profileUserModelName).SkipBeforeCommit().Where("userId", userId).FindOne(nil)
-
-			if id := helper.GetValueOfString(profileUser, "profileId"); id != "" {
-				profile = y.ModelQuery(profileModelName).SkipBeforeCommit().Where("id", id).FindOne(nil)
-			}
-		}
-	}
-
-	// On a profile's own domain the session belongs to that profile, whichever
-	// profile the user would otherwise sign in with.
-	if req.Request != nil {
-		if hostProfile := req.Request.Profile(); hostProfile != nil {
-			profile = &hostProfile
-			console.Success("hostProfile", hostProfile)
-		}
+	// The profile this session is on: the one asked for (the token's, or the
+	// one being switched to) when it's the user's here, or else the one they
+	// sign in with. On a profile's own domain it's always that profile.
+	session := y.sessionProfiles(req.Request, userId, input.ProfileID)
+	if session.current != nil {
+		profile = &session.current.record
 	}
 
 	if helper.IsNotEmpty(user) {
@@ -714,6 +681,7 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 		(*user)["isManager"] = (*user)["role"] == "2" || (*user)["role"] == "manager"
 		(*user)["owner"] = userId == (*user)["id"]
 		(*user)["permissions"] = permissions
+		(*user)["profiles"] = session.public(domain)
 
 		if (*user)["role"] == "1" {
 			(*user)["role"] = "admin"

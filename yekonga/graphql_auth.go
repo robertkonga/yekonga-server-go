@@ -11,7 +11,6 @@ import (
 
 	"github.com/robertkonga/yekonga-server-go/datatype"
 	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/console"
 	"github.com/robertkonga/yekonga-server-go/plugins/graphql"
 )
 
@@ -925,18 +924,32 @@ func _profile(g *GraphqlAutoBuild) *graphql.Field {
 	}
 }
 
-// switchAccount ( profileId: String, userId: String, token: String ): Profile,
+// switchAccount ( profileId: String!, moduleName: String, token: String ): Profile,
+//
+// Moves the signed-in user's session to another of their profiles (the ones
+// profile { profiles } lists) and returns what login does: new tokens, in the
+// auth cookies or in the result. token is the refresh token to retire, for a
+// client that keeps its tokens itself. See YekongaData.SwitchProfile.
 func _switchAccount(g *GraphqlAutoBuild) *graphql.Field {
-	var foreignKey string
-	var targetKey string
-	var name string = "User"
+	var targetType *graphql.Object
+
+	if g.yekonga.Config.SecureAuthentication {
+		targetType = CredentialTokenType
+	} else {
+		targetType = UserProfileType
+	}
 
 	return &graphql.Field{
-		Type: UserProfileType,
+		Type: targetType,
 		Args: graphql.FieldConfigArgument{
 			"profileId": &graphql.ArgumentConfig{
 				Type: graphql.String,
 			},
+			"moduleName": &graphql.ArgumentConfig{
+				Type: graphql.String,
+			},
+			// Kept for older clients; only the signed-in user's own id is
+			// accepted.
 			"userId": &graphql.ArgumentConfig{
 				Type: graphql.String,
 			},
@@ -945,21 +958,26 @@ func _switchAccount(g *GraphqlAutoBuild) *graphql.Field {
 			},
 		},
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
-			var data = helper.ToDataMap(g.getInputData(p.Args))
-			var profileId = g.getParamValue(p.Args, "profileId")
-			var userId = g.getParamValue(p.Args, "userId")
-			var token = g.getParamValue(p.Args, "token")
+			ctx, _ := p.Context.Value(RequestContextKey).(*RequestContext)
+			if ctx == nil || helper.IsEmpty(ctx.Auth) {
+				return nil, errors.New("Not authorized")
+			}
 
-			console.Success("_switchAccount.token", token)
-			var model = g.yekonga.ModelQuery(name)
+			profileId := helper.GetValueOfString(p.Args, "profileId")
+			moduleName := helper.GetValueOfString(p.Args, "moduleName")
+			userId := helper.GetValueOfString(p.Args, "userId")
+			refreshToken := helper.GetValueOfString(p.Args, "token")
 
-			g.setModelParams(model, &p, foreignKey, targetKey, false)
-			model.Where("profileId", profileId)
-			model.Where("userId", userId)
+			if userId != "" && userId != ctx.Auth.ID {
+				return nil, errors.New("You can only switch between your own profiles")
+			}
 
-			user := model.FindOne(data)
+			user, err := g.yekonga.SwitchProfile(ctx, profileId, moduleName, refreshToken)
+			if err != nil {
+				return nil, err
+			}
 
-			return user, nil
+			return *user, nil
 		},
 	}
 }

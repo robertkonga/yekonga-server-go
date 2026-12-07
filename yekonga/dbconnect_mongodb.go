@@ -63,7 +63,7 @@ func (con *mongodbConnection) findOne() *datatype.DataMap {
 	}
 	localWhere := con.where()
 
-	// if con.query.Model.Name == "User" {
+	// if con.query.Model.Name == "Event" {
 	// 	test := helper.GetValueOf(localWhere, "_id.$eq")
 	// 	console.Log("mongodbConnection.findOne", "Cursor:", helper.TypeOf(test), localWhere)
 	// }
@@ -149,7 +149,7 @@ func (con *mongodbConnection) find() *[]datatype.DataMap {
 
 	defer cursor.Close(con.writeCtx())
 
-	// if con.query.Model.Collection == "user_verifications" {
+	// if con.query.Model.Collection == "events" {
 	// 	console.Log("mongodbConnection.find", "Cursor: %v", con.where())
 	// }
 

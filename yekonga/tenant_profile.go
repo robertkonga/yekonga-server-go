@@ -399,31 +399,7 @@ func (m *DataModelQuery) canManageHostsOf(tenantIds []string) bool {
 	app := m.Model.App
 
 	for _, tenantId := range tenantIds {
-		if tenantId == "" {
-			return false
-		}
-
-		owner := app.ModelQuery(tenantModelName).SkipTenant().SkipBeforeCommit().Exist(datatype.DataMap{
-			"_id":    tenantId,
-			"userId": userId,
-		})
-
-		if owner {
-			continue
-		}
-
-		if _, ok := app.models[tenantUserModelName]; !ok {
-			return false
-		}
-
-		admin := app.ModelQuery(tenantUserModelName).SkipTenant().SkipBeforeCommit().Exist(datatype.DataMap{
-			"tenantId": tenantId,
-			"userId":   userId,
-			"role":     "admin",
-			"status":   "active",
-		})
-
-		if !admin {
+		if !app.isTenantAdmin(tenantId, userId) {
 			return false
 		}
 	}

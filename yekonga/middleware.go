@@ -400,6 +400,12 @@ func UserInfoMiddleware(req *Request, res *Response) (int, error) {
 			if helper.IsNotEmpty(id) {
 				if req.App.Config.IsAuthorizationServer {
 					userInfo = req.App.userById(id)
+
+					// The user record doesn't say which profile this session
+					// is on; the token does.
+					if userInfo != nil && payload.ProfileId != "" {
+						(*userInfo)[ProfileIDKey] = payload.ProfileId
+					}
 				} else {
 					data := helper.ToDataMap(payload.ToMap())
 					data["_id"] = id
