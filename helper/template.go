@@ -213,7 +213,9 @@ func GetEmailLayout(layout, content string, data map[string]interface{}, tenant 
 		"secondaryColor":      secondaryColor,
 		"darkBackgroundColor": darkBackgroundColor,
 		"tenantName":          tenant.TenantName,
+		"description":         tenant.Description,
 		"address":             tenant.Address,
+		"domain":              tenant.Domain,
 		"email":               tenant.Email,
 		"phone":               tenant.Phone,
 	}, nil)
