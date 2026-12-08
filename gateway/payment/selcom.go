@@ -213,7 +213,8 @@ func (s *selcom) PushUSSD(ctx context.Context, req PushRequest) (*PushResponse, 
 	}
 
 	// env, raw, err := s.post(ctx, "/v1/wallet/pushussd", fields)
-	env, raw, err := s.post(ctx, "/v1/checkout/selcompesa-payment", fields)
+	// env, raw, err := s.post(ctx, "/v1/checkout/selcompesa-payment", fields)
+	env, raw, err := s.post(ctx, "/v1/checkout/wallet-payment", fields)
 	if err != nil {
 		return nil, err
 	}
