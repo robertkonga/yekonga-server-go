@@ -111,6 +111,12 @@ type YekongaData struct {
 	encryptionOnce         sync.Once
 	tenantCatchCache       *lookupCache[*datatype.DataMap]
 	userCache              *lookupCache[*datatype.DataMap]
+	permissionCache        *lookupCache[*UserPermissions] // what each user may do; see permissions.go
+	permissionCodeCache    *lookupCache[[]string]         // each user's permission codes, as read from the records
+	permissionResolvers    []PermissionResolverFunc
+	permissionSourceModels map[string]bool        // models the resolvers read: a write to one drops permissionCache
+	entryPaths             map[string][]entryPath // per model, the models its records belong to; see entryPathsOf
+	entryPathsMu           sync.RWMutex
 	useMultipleDatabases   bool
 	sync                   *syncEngine // nil unless config sync.enabled
 	Config                 *mainConfig.YekongaConfig

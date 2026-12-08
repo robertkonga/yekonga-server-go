@@ -27,6 +27,13 @@ type RequestContext struct {
 	mut              sync.RWMutex
 
 	relations *relationLoader // batches GraphQL relation lookups; see graphql_loader.go
+
+	// What the request's user may do, worked out once for the context; see
+	// permissions.go.
+	userPermissions    *UserPermissions
+	permissionsTrusted bool
+	permissionsLoaded  bool
+	entryScopes        map[string][]entryScopeItem
 }
 
 type AuthPayload struct {

@@ -139,6 +139,8 @@ func (y *YekongaData) initLookupCaches() {
 	y.tenantCache = newLookupCache[tenantRecords](cacheTTL(y.Config.Cache.TenantSeconds, defaultTenantCacheTTL), tenantCacheMaxEntries)
 	y.tenantCatchCache = newLookupCache[*datatype.DataMap](cacheTTL(y.Config.Cache.TenantSeconds, defaultTenantCacheTTL), tenantCacheMaxEntries)
 	y.userCache = newLookupCache[*datatype.DataMap](cacheTTL(y.Config.Cache.UserSeconds, defaultUserCacheTTL), userCacheMaxEntries)
+	y.permissionCache = newLookupCache[*UserPermissions](cacheTTL(y.Config.Cache.PermissionSeconds, defaultPermissionCacheTTL), permissionCacheMaxEntries)
+	y.permissionCodeCache = newLookupCache[[]string](cacheTTL(y.Config.Cache.PermissionSeconds, defaultPermissionCacheTTL), permissionCacheMaxEntries)
 }
 
 // hostFilter matches the records that have host as their domain, subdomain,
@@ -328,6 +330,18 @@ func (y *YekongaData) userById(id string) *datatype.DataMap {
 // reads (User is written on login), so clearing a whole cache is simpler than
 // working out which keys a write affects.
 func (y *YekongaData) invalidateCaches(modelName string) {
+	// What a user may do is built from these (see resolvePermissions), and
+	// from whatever the app's resolvers read.
+	switch modelName {
+	case authUserPermissionModelName, authGroupModelName, authGroupPermissionModelName, authPermissionModelName,
+		authEntryPermissionModelName, tenantModelName, tenantUserModelName:
+		y.ClearPermissionCache()
+	default:
+		if y.isPermissionSource(modelName) {
+			y.ClearPermissionCache()
+		}
+	}
+
 	switch modelName {
 	case tenantModelName, tenantConfigModelName, profileConfigModelName:
 		y.tenantCache.clear()

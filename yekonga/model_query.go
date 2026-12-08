@@ -57,6 +57,12 @@ type DataModelQuery struct {
 	skipBeforeCommit bool
 	skipTenant       bool
 	skipProfile      bool // see SkipProfile
+	// authorize: check the request's user's permissions before this query
+	// runs (see permit). Set on a client's own queries, and by Authorize.
+	authorize bool
+	// permitScope is what permit left to narrow the query to, once the
+	// before-triggers have run (see applyPermitScope).
+	permitScope []datatype.DataMap
 	// Why a trigger refused the last write, for the client (see VetoReason).
 	vetoReason error
 }
@@ -332,6 +338,10 @@ func (m *DataModelQuery) Create(data datatype.DataMap) interface{} {
 
 	m.stampProfileId(data)
 
+	if err := m.permitCreate(data); err != nil {
+		return err
+	}
+
 	if !m.skipBeforeCommit {
 		var ok bool
 		if data, ok = m.runInputTriggers(BeforeCreateTriggerAllAction, BeforeCreateTriggerAction, data); !ok {
@@ -375,6 +385,10 @@ func (m *DataModelQuery) Update(data datatype.DataMap, where interface{}) interf
 	m.addTenantId()
 	m.addProfileId()
 
+	if err := m.permit(PermissionUpdate, data); err != nil {
+		return err
+	}
+
 	if !m.skipBeforeCommit {
 		var ok bool
 		if data, ok = m.runInputTriggers(BeforeUpdateTriggerAllAction, BeforeUpdateTriggerAction, data); !ok {
@@ -382,6 +396,7 @@ func (m *DataModelQuery) Update(data datatype.DataMap, where interface{}) interf
 		}
 	}
 
+	m.applyPermitScope()
 	m.keepProfileId(data)
 
 	if err := m.hostWriteAllowed(data, UpdateInputAction, false); err != nil {
@@ -443,6 +458,10 @@ func (m *DataModelQuery) UpdateMany(data datatype.DataMap, where interface{}) in
 	m.addTenantId()
 	m.addProfileId()
 
+	if err := m.permit(PermissionUpdate, data); err != nil {
+		return err
+	}
+
 	if !m.skipBeforeCommit {
 		var ok bool
 		if data, ok = m.runInputTriggers(BeforeUpdateTriggerAllAction, BeforeUpdateTriggerAction, data); !ok {
@@ -450,6 +469,7 @@ func (m *DataModelQuery) UpdateMany(data datatype.DataMap, where interface{}) in
 		}
 	}
 
+	m.applyPermitScope()
 	m.keepProfileId(data)
 
 	if err := m.hostWriteAllowed(data, UpdateInputAction, true); err != nil {
@@ -533,6 +553,13 @@ func (m *DataModelQuery) Import(data []interface{}, uniqueKeys []string) interfa
 
 			data[i] = d
 		}
+	}
+
+	// Each row is checked below, once it's known whether it makes a record
+	// or changes one; an import its user can do neither with stops here.
+	permit := m.newImportPermit()
+	if err := permit.refusedOutright(); err != nil {
+		return err
 	}
 
 	if !m.skipBeforeCommit {
@@ -623,14 +650,26 @@ ParentLoop:
 				// console.Log("existsData", existsData)
 
 				if helper.IsNotEmpty(existsData) {
+					if err := permit.allowsUpdate(*existsData, vi); err != nil {
+						return err
+					}
+
 					// Update existing data
 					vi["_id"] = helper.GetValueOf(existsData, "_id")
 					formattedUpdateData = append(formattedUpdateData, vi)
 				} else {
+					if err := permit.allowsNew(vi); err != nil {
+						return err
+					}
+
 					// Create new data
 					formattedCreateData = append(formattedCreateData, *m.formatInputData(vi, ImportInputAction))
 				}
 			} else {
+				if err := permit.allowsNew(vi); err != nil {
+					return err
+				}
+
 				// No unique keys found, treat as new data
 				formattedCreateData = append(formattedCreateData, *m.formatInputData(vi, ImportInputAction))
 			}
@@ -712,9 +751,15 @@ func (m *DataModelQuery) Delete(where interface{}) interface{} {
 	m.addTenantId()
 	m.addProfileId()
 
+	if err := m.permit(PermissionDelete, nil); err != nil {
+		return err
+	}
+
 	if !m.skipBeforeCommit && !m.runWhereTriggers(BeforeDeleteTriggerAllAction, BeforeDeleteTriggerAction) {
 		return nil
 	}
+
+	m.applyPermitScope()
 
 	// The deleted records' ids, for the audit trail and the sync log.
 	var auditOldValues *[]datatype.DataMap
@@ -801,18 +846,25 @@ func (m *DataModelQuery) FindOne(where interface{}) *datatype.DataMap {
 	return m.finishFindOne(m.collection().findOne())
 }
 
-// prepareFind applies where, the tenant filter and the before-find triggers.
-// It returns false when a trigger vetoed the query.
+// prepareFind applies where, the tenant filter, the permission check and the
+// before-find triggers. It returns false when the user may not read the
+// model, or a trigger vetoed the query.
 func (m *DataModelQuery) prepareFind(where interface{}) bool {
 	m.WhereAll(where)
 	m.addTenantId()
 	m.addProfileId()
 
-	if m.skipBeforeCommit {
-		return true
+	if m.permit(PermissionView, nil) != nil {
+		return false
 	}
 
-	return m.runWhereTriggers(BeforeFindTriggerAllAction, BeforeFindTriggerAction)
+	if !m.skipBeforeCommit && !m.runWhereTriggers(BeforeFindTriggerAllAction, BeforeFindTriggerAction) {
+		return false
+	}
+
+	m.applyPermitScope()
+
+	return true
 }
 
 // runWhereTriggers runs the all-models trigger, then the model's own trigger,
@@ -1027,9 +1079,15 @@ func (m *DataModelQuery) Graph(where interface{}, p *graphql.ResolveParams) inte
 		m.Skip(v)
 	}
 
+	if m.permit(PermissionView, nil) != nil {
+		return nil
+	}
+
 	if !m.runWhereTriggers(BeforeFindTriggerAllAction, BeforeFindTriggerAction) {
 		return nil
 	}
+
+	m.applyFlatPermitScope()
 
 	whereFilter := make(map[string]FilterValue)
 	filterOps := append(append([]string{}, graphqlOperations...), graphqlArrayOperations...)

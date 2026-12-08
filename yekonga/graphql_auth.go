@@ -427,7 +427,7 @@ func _verifyOtp(g *GraphqlAutoBuild) *graphql.Field {
 						profileId := helper.GetValueOfString(user, "profileId")
 						tenantId := helper.GetValueOfString(user, "tenantId")
 						adminId := helper.GetValueOfString(user, "adminId")
-						permissions := g.yekonga.GetUserPermission(tenantId, userId, moduleName)
+						permissions := g.yekonga.GetUserPermissionFor(tenantId, profileId, userId, moduleName)
 						accessTokenExpireTime := req.App.Config.AccessTokenExpireTime
 						if accessTokenExpireTime <= 0 {
 							accessTokenExpireTime = 15 // default 15 minutes

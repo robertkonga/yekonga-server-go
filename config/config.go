@@ -20,9 +20,14 @@ const (
 	ProviderMeta    GatewayProvider = "meta" // WhatsApp Business Cloud API (Meta direct)
 )
 
-type Permissions struct {
-	AuthActions  []string `json:"authActions"`
-	GuestActions []string `json:"guestActions"`
+type Permissions struct { // Permission checks on the model actions a client asks for (generated GraphQL, REST API, socket); see yekonga/permissions.go
+	AuthActions         []string            `json:"authActions"`         // Permission codes every signed-in user has, e.g. "events:event:view"; a segment may be "*"
+	GuestActions        []string            `json:"guestActions"`        // Permission codes a request without a user has
+	Enforce             bool                `json:"enforce"`             // Check the caller's permission before each model action of a client request; off = no checks
+	ModuleName          string              `json:"moduleName"`          // First segment of this service's permission codes ("events" in "events:event:view"); empty = the access token's moduleName
+	RelationDepth       int                 `json:"relationDepth"`       // How many foreign keys away from a record a grant on it reaches; 0 = default (2), 1 = only tables that hold its id
+	RelationLookupLimit int                 `json:"relationLookupLimit"` // Most records looked up to follow a grant through a table in between; 0 = default (5000)
+	ActionCodes         map[string][]string `json:"actionCodes"`         // The code actions that allow a model action, e.g. {"update": ["update", "create"]} when a module has no ":update" codes; default: the action itself
 }
 
 type GraphQLAuthQuery struct {
@@ -165,8 +170,9 @@ type AuditTrail struct { // Audit trail configuration
 }
 
 type Cache struct { // In-memory caches for per-request lookups; writes through the framework clear them immediately, so the TTL only bounds staleness from changes made elsewhere (another instance, or the database directly)
-	TenantSeconds int `json:"tenantSeconds"` // How long a host's Tenant/TenantConfig/TenantCatch lookup is reused; 0 = default (30s), negative = disabled
-	UserSeconds   int `json:"userSeconds"`   // How long a user's record is reused on an authorization server; 0 = default (10s), negative = disabled. Also how long a role/permission change made elsewhere takes to apply
+	TenantSeconds     int `json:"tenantSeconds"`     // How long a host's Tenant/TenantConfig/TenantCatch lookup is reused; 0 = default (30s), negative = disabled
+	UserSeconds       int `json:"userSeconds"`       // How long a user's record is reused on an authorization server; 0 = default (10s), negative = disabled. Also how long a role/permission change made elsewhere takes to apply
+	PermissionSeconds int `json:"permissionSeconds"` // How long a user's resolved permissions (codes, tenant administration, record grants) are reused; 0 = default (10s), negative = disabled
 }
 
 type RateLimit struct { // Per-client request throttling

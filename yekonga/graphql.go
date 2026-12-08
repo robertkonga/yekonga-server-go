@@ -1177,13 +1177,16 @@ func (g *GraphqlAutoBuild) getMutationCreateField(collection string, foreignKey 
 
 			g.setModelParams(model, &p, foreignKey, targetKey, false)
 			created := model.Create(data)
+			// A record that wasn't made (refused, or failed) gets no children:
+			// they would be saved belonging to nothing.
+			wasCreated := helper.GetValueOf(created, "_id") != nil
 
 			for ki, vi := range model.Model.ChildrenFields {
 				var foreignKey string = vi.ForeignKey
 				var targetKey string = vi.PrimaryKey
 				childData := helper.GetValueOf(data, helper.ToVariable(ki))
 
-				if helper.IsNotEmpty(childData) {
+				if wasCreated && helper.IsNotEmpty(childData) {
 					if helper.IsArray(childData) {
 						childList := helper.ToList[interface{}](childData)
 
@@ -1196,7 +1199,7 @@ func (g *GraphqlAutoBuild) getMutationCreateField(collection string, foreignKey 
 						}
 
 						// console.Info("childList", childList)
-						childModel := vi.Model.Query()
+						childModel := vi.Model.Query().Authorize()
 						if ctx != nil {
 							childModel.SetRequestContext(ctx)
 						}
@@ -1256,6 +1259,21 @@ func (g *GraphqlAutoBuild) getMutationImportField(collection string, foreignKey 
 
 			g.setModelParams(model, &p, foreignKey, targetKey, false)
 			imported := model.Import(data, uniqueKeys)
+
+			// An import that was refused has no result to read: say why
+			// instead of answering with every field null.
+			if _, failed := imported.(error); failed || imported == nil {
+				return datatype.DataMap{
+					"status":   false,
+					"message":  failureMessage(model, imported, "FAIL"),
+					"imported": 0,
+					"updated":  0,
+					"ignored":  0,
+					"deleted":  0,
+					"data":     []interface{}{},
+				}, nil
+			}
+
 			savedData := helper.GetValueOf(imported, "data")
 
 			if helper.IsArray(savedData) {
@@ -1297,7 +1315,7 @@ func (g *GraphqlAutoBuild) getMutationImportField(collection string, foreignKey 
 									}
 
 									// console.Info("Import.childList", childList)
-									childModel := vi.Model.Query()
+									childModel := vi.Model.Query().Authorize()
 									if ctx != nil {
 										childModel.SetRequestContext(ctx)
 									}
@@ -1394,7 +1412,8 @@ func (g *GraphqlAutoBuild) getMutationUpdateField(collection string, foreignKey 
 				var targetKey string = vi.PrimaryKey
 				childData := helper.GetValueOf(data, helper.ToVariable(ki))
 
-				if helper.IsNotEmpty(childData) {
+				// As for a create: no children for a record that wasn't updated.
+				if id != nil && helper.IsNotEmpty(childData) {
 					if helper.IsArray(childData) {
 						childList := helper.ToList[interface{}](childData)
 
@@ -1406,7 +1425,7 @@ func (g *GraphqlAutoBuild) getMutationUpdateField(collection string, foreignKey 
 							}
 						}
 
-						childModel := vi.Model.Query()
+						childModel := vi.Model.Query().Authorize()
 						if ctx != nil {
 							childModel.SetRequestContext(ctx)
 						}
@@ -2227,6 +2246,9 @@ func (g *GraphqlAutoBuild) setModelParams(model *DataModelQuery, p *graphql.Reso
 	if model.RequestContext == nil {
 		model.RequestContext = ctx
 	}
+
+	// A query the client asked for: checked against its user's permissions.
+	model.authorize = true
 
 	if model.QueryContext.Params == nil {
 		model.QueryContext.Params = make(map[string]interface{})

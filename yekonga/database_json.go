@@ -434,6 +434,22 @@ var DefaultPaymentDatabaseStructure DatabaseStructure = DatabaseStructure{
 }
 
 var DefaultExtraDatabaseStructure DatabaseStructure = DatabaseStructure{
+	// A user's access to one record (an event, a project, an order) and to
+	// what belongs to it, for someone without the model's permission codes.
+	// It's on every server, next to the records it names. See GrantEntry.
+	"AuthEntryPermissions": map[string]CollectionFieldConfig{
+		"id":        {Kind: "ID", DefaultValue: nil, Required: false},
+		"tenantId":  {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},
+		"profileId": {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Profile", Key: "id"}}, // nil: on every profile of the tenant
+		"userId":    {Kind: "ID", DefaultValue: nil, Required: false, Index: true, ForeignKey: CollectionFieldConfigForeignKey{Model: "User", Key: "id"}},
+		"model":     {Kind: "String", DefaultValue: nil, Required: false, Index: true}, // the model's name: "Event"
+		"entryId":   {Kind: "ID", DefaultValue: nil, Required: false, Index: true},     // the record
+		"actions":   {Kind: "Any", DefaultValue: []string{"view"}, Required: false},    // "view", "update", "delete"
+		"status":    {Kind: "String", DefaultValue: "active", Required: false, Options: []string{"active", "inactive"}},
+		"grantedBy": {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "User", Key: "id"}},
+		"expiresAt": {Kind: "Date", DefaultValue: nil, Required: false},
+		"createdAt": {Kind: "Date", DefaultValue: "now", Required: false},
+	},
 	"Notifications": map[string]CollectionFieldConfig{
 		"id":                {Kind: "ID", DefaultValue: nil, Required: false},
 		"tenantId":          {Kind: "ID", DefaultValue: nil, Required: false, ForeignKey: CollectionFieldConfigForeignKey{Model: "Tenant", Key: "id"}},

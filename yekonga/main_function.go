@@ -623,7 +623,15 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 
 	if helper.IsNotEmpty(user) {
 		model := y.Model(userModelName)
-		permissions := y.GetUserPermission(tenantId, userId, input.ModuleName)
+
+		// What the user may do on the profile this session is on. It goes in
+		// the access token too: a server that isn't the authorization server
+		// has nothing else to check a request against.
+		sessionProfileId := ""
+		if helper.IsNotEmpty(profile) {
+			sessionProfileId = helper.GetValueOfString(profile, "id")
+		}
+		permissions := y.GetUserPermissionFor(tenantId, sessionProfileId, userId, input.ModuleName)
 
 		accessTokenExpireTime := y.Config.AccessTokenExpireTime
 		if accessTokenExpireTime <= 0 {
@@ -641,9 +649,8 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 			Whatsapp:     helper.GetValueOfString(user, "whatsapp"),
 			ModuleName:   input.ModuleName,
 			Roles:        make([]string, 0), // ["admin", "finance"],
-			Permissions:  make([]string, 0), // ["payroll.read", "asset.write"],
-			// Permissions:  permissions,       // ["payroll.read", "asset.write"],
-			ExpiresAt: time.Now().Add(time.Minute * accessTokenExpireTime),
+			Permissions:  permissions,       // ["payroll:salary:view", "asset:item:update"], as a refreshed token has
+			ExpiresAt:    time.Now().Add(time.Minute * accessTokenExpireTime),
 		}
 
 		// console.Info("payloadData", payloadData)
@@ -730,46 +737,11 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 	return user
 }
 
+// GetUserPermission returns the permission codes userId holds in tenantId
+// for moduleName, on whichever profile. A session is on one profile: use
+// GetUserPermissionFor for what it may do.
 func (y *YekongaData) GetUserPermission(tenantId interface{}, userId string, moduleName string) []string {
-	const tenantModelName = "Tenant"
-	var permissions *[]datatype.DataMap
-	var list = make([]string, 0)
-	var isAdmin = y.ModelQuery(tenantModelName).SkipBeforeCommit().Exist(datatype.DataMap{
-		"_id":    tenantId,
-		"userId": userId,
-	})
-
-	if helper.IsNotEmpty(moduleName) {
-		const permissionModelName = "AuthPermission"
-		const userPermissionModelName = "AuthUserPermission"
-
-		if isAdmin {
-			var where = datatype.DataMap{
-				"moduleName": datatype.DataMap{
-					"in": []string{"access", moduleName},
-				},
-			}
-
-			permissions = y.ModelQuery(permissionModelName).SkipBeforeCommit().Find(where)
-		} else {
-			var where = datatype.DataMap{
-				"tenantId": tenantId,
-				"userId":   userId,
-				"moduleName": datatype.DataMap{
-					"in": []string{"access", moduleName},
-				},
-			}
-
-			permissions = y.ModelQuery(userPermissionModelName).SkipBeforeCommit().Find(where)
-		}
-
-		for _, e := range *permissions {
-			var name = helper.GetValueOfString(e, "code")
-			list = append(list, name)
-		}
-	}
-
-	return list
+	return append([]string{}, y.permissionCodes(idString(tenantId), "", userId, moduleName, true)...)
 }
 
 func (y *YekongaData) SetUserPermission(tenantId interface{}, userId string, moduleName string, permissions []interface{}) {
@@ -791,12 +763,16 @@ func (y *YekongaData) SetUserPermission(tenantId interface{}, userId string, mod
 		for _, permission := range permissions {
 			var code string
 			var authGroupId interface{}
+			var profileId interface{}
 
 			if v, ok := permission.(string); ok {
 				moduleName = strings.Split(v, ":")[0]
 				code = v
 			} else {
 				authGroupId = helper.GetValueOf(permission, "authGroupId")
+				// Held on that profile only; without one, on every profile
+				// of the tenant.
+				profileId = helper.GetValueOf(permission, ProfileIDKey)
 				code = helper.GetValueOfString(permission, "code")
 
 				mv := helper.GetValueOfString(permission, "moduleName")
@@ -819,6 +795,10 @@ func (y *YekongaData) SetUserPermission(tenantId interface{}, userId string, mod
 
 			if helper.IsNotEmpty(authGroupId) {
 				input["authGroupId"] = authGroupId
+			}
+
+			if helper.IsNotEmpty(profileId) {
+				input[ProfileIDKey] = profileId
 			}
 
 			exists := y.ModelQuery(userPermissionModelName).SkipTenant().SkipBeforeCommit().Exist(input)

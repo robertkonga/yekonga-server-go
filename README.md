@@ -64,6 +64,7 @@ A comprehensive, production-ready Go server framework that provides out-of-the-b
   - [GraphQL Mutations](#graphql-mutations)
   - [GraphQL Subscriptions](#graphql-subscriptions)
 - [Tenant Profiles](#tenant-profiles)
+- [Permissions](#permissions)
 - [Offline Sync (Cloud + Edge)](#offline-sync-cloud--edge)
 - [AI](#ai)
 - [Helper Functions Reference](#helper-functions-reference)
@@ -1212,6 +1213,118 @@ This covers the generated GraphQL API (relations included) and every `ModelQuery
 - The profile is the one the request landed on, not the signed-in user's: on the tenant's own domain nothing is scoped by profile, whoever is signed in. Limit what a user sees there with permissions or a trigger.
 - `ModelQuery("Product").SetRequest(req, res).SkipProfile()` reads across the tenant's profiles from a profile's domain; `SkipTenant()` implies it. In a trigger, `ClearProfileId()` also removes the filter already added. A query without a request isn't scoped at all.
 - Records created before a model had a `profileId`, or on the tenant's domain without one, belong to no profile: they show on the tenant's domain only.
+
+---
+
+## Permissions
+
+With `permissions.enforce` on, every model action a client asks for is checked against what its user may do, before it runs. Off (the default), nothing is checked.
+
+```json
+"permissions": {
+  "enforce": true,
+  "moduleName": "events",
+  "guestActions": ["events:venue:view"]
+}
+```
+
+**What is checked.** The generated GraphQL API, the REST API (`/api/...`) and the socket `graphql-request` event: relations, counts, sums, charts, downloads and imports included. Queries your own code makes (`app.ModelQuery(...)` in routes, cloud functions, triggers and cron jobs) are not, so server logic keeps working whoever calls it. To have one checked, add `.Authorize()`:
+
+```go
+app.ModelQuery("Ticket").SetRequest(req, res).Authorize().Find(nil)
+```
+
+The framework's own models (`User`, `Profile`, `Payment`, ...) aren't covered: they keep the protection they have.
+
+### Codes
+
+A permission is a code, `<module>:<model>:<action>`: `events:event:update`, `promo:fieldOfficer:view`. The model is its singular name in camelCase; the action is one of:
+
+| Model action | Code action |
+|--------------|-------------|
+| find, count, sum, summary, chart, download | `view` |
+| create, import of a new record | `create` |
+| update, import over an existing record | `update` |
+| delete | `delete` |
+
+A user who holds the code can do that to every record their tenant and profile let them see. If a module has no `:update` codes, let `create` stand for it: `"actionCodes": {"update": ["update", "create"]}`.
+
+Where the codes come from:
+
+- **On the authorization server**: the user's `AuthUserPermission` records in the request's tenant, and the codes of the groups those records put the user in (`AuthGroupPermission`). A record without a `profileId` counts on every profile of the tenant; one with a `profileId` only when the session is on that profile.
+- **On any other server**: the `permissions` claim of the access token, which the authorization server fills at login, refresh and `switchAccount` with the codes for the session's profile.
+- `authActions` for every signed-in user, `guestActions` for a request without one.
+
+Not checked at all: a request with the master key, and a system administrator's. The tenant's owner and administrators (`TenantUser` with role `admin`), and holders of `access:all`, may do everything in their tenant.
+
+### One record, and what belongs to it
+
+Someone without a model's codes can be given a single record: one event, one project, one order.
+
+```go
+app.GrantEntry(tenantId, "", userId, "Event", eventId, []string{yekonga.PermissionUpdate})
+app.RevokeEntry(tenantId, "", userId, "Event", eventId)
+```
+
+The second argument is a profile: `""` grants it on every profile of the tenant. Grants are `AuthEntryPermission` records, on every server.
+
+| The grant has | On the record itself | On records that belong to it |
+|---------------|----------------------|------------------------------|
+| any action | view | view |
+| `update` | view, update | view, create, update, delete |
+| `delete` | view, delete | view |
+
+No grant lets a new record of the granted model be made.
+
+"Belongs to" is read from the foreign keys in `database.json`, two keys away by default (`relationDepth`):
+
+```
+Ticket.eventId                      -> Event      the manager of an event works with its tickets
+TicketScan.ticketId -> Ticket.eventId -> Event    ... and with the scans of those tickets
+```
+
+- A read, update or delete under a grant is narrowed to those records, whatever filter the client sends. A create or an import has to put the record under a granted one, and an update can't move it out.
+- Foreign keys to the framework's models (`tenantId`, `userId`, `profileId`) aren't followed.
+- The second key costs one lookup per request. Past `relationLookupLimit` records that path is given up, with a warning in the log: give the far model the record's id (`eventId`) instead.
+- Only a tenant's administrators can change grants through the API; everyone else sees their own.
+
+If a service already records who manages what, feed it in instead of copying it:
+
+```go
+app.PermissionResolver(func(rc *yekonga.RequestContext, p *yekonga.UserPermissions) {
+    if rc.Auth == nil || rc.Auth.ID == "" {
+        return // a guest
+    }
+
+    managed := app.ModelQuery("EventManager").SetRequestContext(rc).SkipBeforeCommit().
+        Find(datatype.DataMap{"userId": rc.Auth.ID, "isActive": true})
+
+    for _, row := range *managed {
+        p.AddEntry("Event", helper.GetValueOfString(row, "eventId"), yekonga.PermissionUpdate)
+    }
+}, "EventManager")
+```
+
+The models named after the function are the ones it reads: a write to one drops the cached permissions. The result is cached per tenant, profile and user, so it shouldn't depend on anything else about the request.
+
+### When a request is refused
+
+- A write answers `status: false` with `Permission denied: ...` as its message.
+- A read answers empty (`[]`, `null`, `0`), as a vetoing `BeforeFind` trigger does. The reason is on `query.VetoReason()` and logged once per model.
+
+### In your own code
+
+Custom actions, cloud functions and routes aren't model actions, so ask:
+
+```go
+if !req.Can("events:report:export") { ... }
+if !req.CanEntry("Event", eventId, yekonga.PermissionUpdate) { ... } // by code, or by a grant on that event
+permissions := req.Permissions() // codes and grants; nil for the master key or a system administrator
+```
+
+### Cache
+
+What a user may do is resolved once and reused for `cache.permissionSeconds` (10s by default), per tenant, profile and user. Writes through `ModelQuery` to the permission records, to grants, to `Tenant`/`TenantUser` and to a resolver's models drop it at once; the time only bounds changes made elsewhere (another instance, or the database directly). After changing anything else a resolver reads, call `app.ClearPermissionCache()`.
 
 ---
 
@@ -2433,17 +2546,25 @@ YekongaConfig parameters:
 
 #### Permissions
 
-| Property | Type | Description |
-|----------|------|-------------|
-| `authActions` | []string | Actions available to authenticated users |
-| `guestActions` | []string | Actions available to guests |
-
-#### Permissions
+See [Permissions](#permissions).
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `authActions` | []string | Actions available to authenticated users |
-| `guestActions` | []string | Actions available to guests |
+| `enforce` | bool | Check the caller's permission before each model action a client asks for. Off by default |
+| `moduleName` | string | First segment of this service's permission codes (`events` in `events:event:view`). Empty: the access token's module |
+| `authActions` | []string | Permission codes every signed-in user has. A segment may be `*` |
+| `guestActions` | []string | Permission codes a request without a user has |
+| `actionCodes` | map[string][]string | The code actions that allow a model action, e.g. `{"update": ["update", "create"]}`. Default: the action itself |
+| `relationDepth` | int | How many foreign keys away from a granted record a grant reaches. `0` = 2; `1` = only tables that hold its id |
+| `relationLookupLimit` | int | Most records looked up to follow a grant through a table in between. `0` = 5000 |
+
+#### Cache
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `tenantSeconds` | int | How long a host's tenant lookup is reused. `0` = 30s, negative = off |
+| `userSeconds` | int | How long a user's record is reused on an authorization server. `0` = 10s, negative = off |
+| `permissionSeconds` | int | How long a user's resolved permissions are reused. `0` = 10s, negative = off |
 
 #### GraphQL Configuration
 
