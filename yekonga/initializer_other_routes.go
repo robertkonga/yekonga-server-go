@@ -434,6 +434,7 @@ func (y *YekongaData) initializerOtherRoutes() {
 
 		res.SetHeader("Cache-Control", "public, max-age=0")
 		res.SetHeader("content-type", "application/javascript")
+		scripts, _ = helper.Minify(scripts)
 		res.Byte([]byte(scripts))
 	})
 

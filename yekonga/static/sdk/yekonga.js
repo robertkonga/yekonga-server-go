@@ -747,9 +747,10 @@ const yekongaEncryptBody = async (encryption, body) => {
 
 // body is the request's text. Resolves to { status, data, errors }.
 const processRequestWithToken = async ({ url, body, headers, method = "POST", retry = true }) => {
+    
     try {
         await yekongaRefreshDone();
-
+        
         const encryption = YekongaEncryption.shared();
         const encrypted = encryption.covers(url, method);
 
@@ -814,7 +815,9 @@ window.$refreshAccessToken = async (moduleName, url) => {
     if (!window.isRefreshing) {
         window.isRefreshing = true;
 
-        const response = await fetch(url? url: `/auth/refresh`, {
+        let authBase = (window.$authBase)? window.$authBase: `/auth`;
+
+        const response = await fetch(url? url: `${authBase}/refresh`, {
                 method: 'GET',
                 credentials: 'include',  // Ensure cookies are sent with the request
                 headers: {

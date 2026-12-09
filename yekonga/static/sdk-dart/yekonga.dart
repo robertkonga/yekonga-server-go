@@ -1,3 +1,3 @@
-class Yekonga {
+class YekongaServer {
     
 }
