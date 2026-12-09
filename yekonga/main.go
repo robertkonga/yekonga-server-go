@@ -20,6 +20,7 @@ import (
 	"github.com/robertkonga/yekonga-server-go/gateway/ai"
 	"github.com/robertkonga/yekonga-server-go/gateway/payment"
 	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/helper/console"
 	"github.com/robertkonga/yekonga-server-go/helper/logger"
 	"golang.org/x/sync/singleflight"
 )
@@ -254,6 +255,8 @@ func (y *YekongaData) ModelQuery(name string) *DataModelQuery {
 
 	if model != nil {
 		return model.Query()
+	} else {
+		console.Error("ModelQuery.name model does not exists %v", name)
 	}
 
 	return nil

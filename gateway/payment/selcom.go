@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/robertkonga/yekonga-server-go/helper/console"
 )
 
 // Selcom Checkout API (Tanzania, TZS).
@@ -203,8 +205,12 @@ func (s *selcom) CreatePayment(ctx context.Context, req PaymentRequest) (*Paymen
 // yet; poll VerifyPayment (which falls back to the wallet status query for
 // push-originated references) or wait for the webhook.
 func (s *selcom) PushUSSD(ctx context.Context, req PushRequest) (*PushResponse, error) {
+
+	// transid: payment.paymentToken,
+	// order_id: payment.orderId,
+	// msisdn: phone,
 	fields := []selcomField{
-		{"transid", req.Reference},
+		{"transid", req.PaymentToken},
 		// {"utilityref", firstNonEmpty(req.Description, req.Reference)},
 		// {"amount", json.Number(formatAmount(req.Amount, 0))}, // TZS has no minor unit
 		// {"vendor", s.cfg.cred(KeyVendor)},
@@ -212,6 +218,7 @@ func (s *selcom) PushUSSD(ctx context.Context, req PushRequest) (*PushResponse, 
 		{"msisdn", strings.NewReplacer("+", "", " ", "", "-", "").Replace(req.Phone)},
 	}
 
+	console.Log("PushUSSD.fields", fields)
 	// env, raw, err := s.post(ctx, "/v1/wallet/pushussd", fields)
 	// env, raw, err := s.post(ctx, "/v1/checkout/selcompesa-payment", fields)
 	env, raw, err := s.post(ctx, "/v1/checkout/wallet-payment", fields)

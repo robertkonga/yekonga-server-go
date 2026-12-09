@@ -185,16 +185,17 @@ type PaymentResult struct {
 // their mobile money PIN, with no redirect involved. Only Selcom and
 // Flutterwave support this; PayPal and Pesapal return ErrNotSupported.
 type PushRequest struct {
-	Reference   string // unique merchant reference, e.g. the Payments.id
-	Amount      float64
-	Currency    string // ISO 4217
-	Phone       string // MSISDN the push is sent to, required
-	Network     string // mobile money operator (e.g. "MTN", "AIRTEL"); required by some gateways/countries
-	CountryCode string // ISO 3166-1 alpha-2; Flutterwave uses it to pick the right mobile-money route
-	Description string
-	Customer    Customer
-	WebhookURL  string // overrides Config.WebhookURL
-	Metadata    map[string]string
+	PaymentToken string
+	Reference    string // unique merchant reference, e.g. the Payments.id
+	Amount       float64
+	Currency     string // ISO 4217
+	Phone        string // MSISDN the push is sent to, required
+	Network      string // mobile money operator (e.g. "MTN", "AIRTEL"); required by some gateways/countries
+	CountryCode  string // ISO 3166-1 alpha-2; Flutterwave uses it to pick the right mobile-money route
+	Description  string
+	Customer     Customer
+	WebhookURL   string // overrides Config.WebhookURL
+	Metadata     map[string]string
 }
 
 // PushResponse is the outcome of a successful push: it only confirms the
@@ -847,6 +848,8 @@ func doRaw(ctx context.Context, client *http.Client, provider, method, url strin
 	defer resp.Body.Close()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+
+	// console.Log("doRaw response", string(raw), err)
 
 	if err != nil {
 		return nil, fmt.Errorf("%s: reading response: %w", provider, err)

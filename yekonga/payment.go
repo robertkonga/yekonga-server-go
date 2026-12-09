@@ -14,6 +14,7 @@ import (
 	"github.com/robertkonga/yekonga-server-go/gateway"
 	"github.com/robertkonga/yekonga-server-go/gateway/payment"
 	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/helper/console"
 	"github.com/robertkonga/yekonga-server-go/helper/logger"
 	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
 )
@@ -145,8 +146,11 @@ func (y *YekongaData) CreatePayment(req *Request, provider string, input payment
 		metadata["metadata"] = input.Metadata
 	}
 
+	console.Log(PaymentModelName, helper.TypeOf(req))
+	console.Log(PaymentModelName, metadata)
+
 	now := time.Now()
-	created := y.modelQueryFor(req, PaymentModelName).Create(datatype.DataMap{
+	createdData := datatype.DataMap{
 		"provider":       strings.ToLower(strings.TrimSpace(provider)),
 		"providerConfig": providerConfig,
 		"amount":         input.Amount,
@@ -164,9 +168,11 @@ func (y *YekongaData) CreatePayment(req *Request, provider string, input payment
 		"paidAt":    nil,
 		"createdAt": now,
 		"updatedAt": now,
-	})
-	// console.Log("gateways", gateways.tenantProviders)
-	// console.Log("created", created)
+	}
+	console.Log("createdData", createdData)
+	created := y.modelQueryFor(req, PaymentModelName).Create(createdData)
+	console.Log("gateways", gateways)
+	console.Log("created", created)
 
 	record, err := toPaymentRecord(created)
 	if err != nil {
@@ -628,6 +634,9 @@ func paymentMetadata(record datatype.DataMap) datatype.DataMap {
 }
 
 func toPaymentRecord(value interface{}) (*datatype.DataMap, error) {
+	console.Log("toPaymentRecord.value (type: %v, value: %v)", helper.TypeOf(value), value)
+	console.Log("toPaymentRecord.value", helper.TypeOf(value), value)
+
 	switch v := value.(type) {
 	case *datatype.DataMap:
 		if v != nil {
