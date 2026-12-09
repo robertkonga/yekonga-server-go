@@ -782,16 +782,27 @@ var pluralRules = []struct {
 	{regexp.MustCompile("$"), "s"},                   // Default rule: add "s"
 }
 
-// Singularization rules
+// Singularization rules.
+//
+// A model's name is singularized more than once on the way to its GraphQL
+// types, so a rule's result must be a word no rule changes again. The "ses"
+// and "ss" rules are there for that: without them "courses" became "cours",
+// then "cour", and "address" became "addres". They only match words that used
+// to come out wrong, so no name that worked before is spelled differently now.
+// Words whose singular ends in a single "s" (status, bus, gas) still have no
+// stable form: name such a collection differently.
 var singularRules = []struct {
 	pattern *regexp.Regexp
 	replace string
 }{
-	{regexp.MustCompile("ies$"), "y"},                // e.g., cities → city
-	{regexp.MustCompile("ves$"), "f"},                // e.g., knives → knife
-	{regexp.MustCompile("eases$"), "ease"},           // e.g., releases → release
-	{regexp.MustCompile("(s|sh|ch|x|z)es$"), "${1}"}, // e.g., boxes → box
-	{regexp.MustCompile("s$"), ""},                   // Default rule: remove "s"
+	{regexp.MustCompile("ies$"), "y"},      // e.g., cities → city
+	{regexp.MustCompile("ves$"), "f"},      // e.g., knives → knife
+	{regexp.MustCompile("eases$"), "ease"}, // e.g., releases → release
+	{regexp.MustCompile("(?i)(gas|alias|canvas|atlas|bias|lens|iris|cris|diagnos|prognos)es$"), "${1}"}, // singular ends in "s", not "se"
+	{regexp.MustCompile("(r|n|a|o|i|au|ou)ses$"), "${1}se"},                                             // e.g., courses → course, cases → case, houses → house
+	{regexp.MustCompile("(s|sh|ch|x|z)es$"), "${1}"},                                                    // e.g., boxes → box, addresses → address
+	{regexp.MustCompile("(ss)$"), "${1}"},                                                               // e.g., address stays address
+	{regexp.MustCompile("s$"), ""},                                                                      // Default rule: remove "s"
 }
 
 // Pluralize converts a singular noun to its plural form

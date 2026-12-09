@@ -25,12 +25,31 @@ func NewYekongaConfig(file string) *YekongaConfig {
 	Config = &config
 
 	json.Unmarshal(toByte(data), Config)
+	applyEnvironment(Config)
 
 	return Config
 }
 
 func SetYekongaConfig(c *YekongaConfig) {
 	Config = c
+	applyEnvironment(Config)
+}
+
+// GlobalPasswordEnv names the environment variable that, when set, is used as
+// the global password in place of the config file's globalPassword.
+const GlobalPasswordEnv = "YEKONGA_GLOBAL_PASSWORD"
+
+// applyEnvironment lays the environment's values over the loaded config, so a
+// secret can be kept out of the config file. A variable that isn't set leaves
+// the config's value as it is.
+func applyEnvironment(c *YekongaConfig) {
+	if c == nil {
+		return
+	}
+
+	if v, ok := os.LookupEnv(GlobalPasswordEnv); ok && v != "" {
+		c.GlobalPassword = v
+	}
 }
 
 func toByte(data interface{}) []byte {

@@ -39,6 +39,27 @@ type QueryContext struct {
 	Route      string
 }
 
+// AndFilter returns the where a before-find or before-delete trigger hands
+// back to add condition to the query without replacing what the caller asked
+// for. A map a trigger returns is merged into the query's where key by key,
+// so returning {"id": own} replaces a caller's {"id": other} and the caller
+// gets the trigger's record in place of the one it asked for. Returning
+// qc.AndFilter(datatype.DataMap{"id": own}) keeps both: a record is found only
+// when it matches the two.
+//
+// The local file store has no AND; there a trigger returns the condition itself.
+func (qc *QueryContext) AndFilter(condition datatype.DataMap) datatype.DataMap {
+	clauses := []datatype.DataMap{}
+
+	if qc != nil && qc.Filters != nil {
+		if existing, ok := (*qc.Filters)["AND"]; ok && helper.IsArray(existing) {
+			clauses = append(clauses, helper.ToDataMapList(existing)...)
+		}
+	}
+
+	return datatype.DataMap{"AND": append(clauses, condition)}
+}
+
 type DataModelQuery struct {
 	Model          *DataModel
 	RequestContext *RequestContext
@@ -892,6 +913,9 @@ func (m *DataModelQuery) runWhereTriggers(allAction, action TriggerAction) bool 
 func (m *DataModelQuery) runInputTriggers(allAction, action TriggerAction, data datatype.DataMap) (datatype.DataMap, bool) {
 	for _, a := range [...]TriggerAction{allAction, action} {
 		result := m.runTriggerAction(a, data)
+
+		// console.Log("runInputTriggers", a, data, result)
+
 		if v, ok := result.(bool); ok && !v {
 			return data, false
 		}
@@ -955,6 +979,31 @@ func (m *DataModelQuery) Paginate(where interface{}) *datatype.DataMap {
 	}
 
 	return m.runRecordTriggers(AfterFindTriggerAllAction, AfterFindTriggerAction, m.collection().pagination())
+}
+
+// emptyPage is the page Paginate would give for a query that matches nothing:
+// the page asked for, with no records on it. It stands in for the nil Paginate
+// returns when the read is refused.
+func emptyPage(m *DataModelQuery) datatype.DataMap {
+	perPage := -1
+	if m.limit > 0 {
+		perPage = m.limit
+	}
+
+	currentPage := 1
+	if m.page > 1 {
+		currentPage = m.page
+	}
+
+	return datatype.DataMap{
+		"total":       int64(0),
+		"perPage":     perPage,
+		"currentPage": currentPage,
+		"lastPage":    int64(0),
+		"from":        (perPage * (currentPage - 1)) + 1,
+		"to":          perPage * currentPage,
+		"data":        []datatype.DataMap{},
+	}
 }
 
 func (m *DataModelQuery) Summary(where interface{}) *datatype.DataMap {

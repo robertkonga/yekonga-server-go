@@ -917,8 +917,9 @@ func (con *mongodbConnection) extractWhereObject(where interface{}) datatype.Dat
 
 	for k, v := range whr {
 		if !isLogicalWhereKey(k) && !helper.IsMap(v) {
-			filters[k] = datatype.DataMap{
-				"$eq": v,
+			key, value := con.plainIDFilter(k, v)
+			filters[key] = datatype.DataMap{
+				"$eq": value,
 			}
 		}
 	}
@@ -930,6 +931,56 @@ func (con *mongodbConnection) extractWhereObject(where interface{}) datatype.Dat
 	}
 
 	return filters
+}
+
+// plainIDFilter makes a plain value on an ID field filter as it does at the top
+// level of a where, which Where has already converted: "id" is "_id", and an
+// ObjectID written as its hex string (or a list of them) is that ObjectID.
+// Without it such a value inside AND/OR/NOR is compared as a string and
+// matches nothing. Any other key or value comes back as it is.
+func (con *mongodbConnection) plainIDFilter(key string, value interface{}) (string, interface{}) {
+	if key != "id" && key != "_id" && !con.query.Model.fieldKindSets().id[key] {
+		return key, value
+	}
+
+	if key == "id" {
+		key = "_id"
+	}
+
+	if v, ok := value.(string); ok {
+		if id, err := bson.ObjectIDFromHex(v); err == nil {
+			return key, id
+		}
+
+		return key, value
+	}
+
+	if _, ok := value.([]bson.ObjectID); ok || !helper.IsArray(value) {
+		return key, value
+	}
+
+	list := helper.ToList[interface{}](value)
+	ids := make([]bson.ObjectID, 0, len(list))
+	for _, item := range list {
+		switch v := item.(type) {
+		case bson.ObjectID:
+			ids = append(ids, v)
+		case string:
+			id, err := bson.ObjectIDFromHex(v)
+			if err != nil {
+				return key, value
+			}
+			ids = append(ids, id)
+		default:
+			return key, value
+		}
+	}
+
+	if len(ids) == 0 {
+		return key, value
+	}
+
+	return key, ids
 }
 
 // addFilterClause adds a condition on key so that it holds together with any

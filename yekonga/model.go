@@ -350,6 +350,9 @@ func (m *DataModel) getDataModelField(name string, field CollectionFieldConfig) 
 	return getDataModelField(name, field)
 }
 
+// Query starts a query with no request: it runs as server code, with no tenant
+// filter and with triggers that see a nil RequestContext. A query made for a
+// client must be given that client's request (SetRequestContext) before it runs.
 func (m *DataModel) Query() *DataModelQuery {
 	return &DataModelQuery{
 		Model: m,

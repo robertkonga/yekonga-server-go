@@ -1,6 +1,8 @@
 package yekonga
 
 import (
+	"encoding/json"
+
 	"github.com/robertkonga/yekonga-server-go/config"
 	"github.com/robertkonga/yekonga-server-go/helper"
 )
@@ -8,6 +10,19 @@ import (
 type RestApiController struct {
 	app   *YekongaData
 	model *DataModel
+}
+
+// graphqlString writes value as a GraphQL string literal, quotes included.
+// A value from a URL goes into a query through it, so a quote or a backslash
+// in the value stays inside the string instead of ending it. A JSON string is
+// a valid GraphQL one.
+func graphqlString(value string) string {
+	literal, err := json.Marshal(value)
+	if err != nil {
+		return `""`
+	}
+
+	return string(literal)
 }
 
 func (y *YekongaData) initializeRestApi() {
@@ -44,7 +59,7 @@ func (y *YekongaData) initializeRestApi() {
 				fields += key + ","
 			}
 
-			result := y.GraphQL("query{"+helper.ToVariable("update_"+gqlName)+"(where:{id:{equalTo:\""+id+"\"}}){"+fields+"}}", map[string]interface{}{
+			result := y.GraphQL("query{"+helper.ToVariable("update_"+gqlName)+"(where:{id:{equalTo:"+graphqlString(id)+"}}){"+fields+"}}", map[string]interface{}{
 				"input": input,
 			}, req, res)
 
@@ -62,7 +77,7 @@ func (y *YekongaData) initializeRestApi() {
 				fields += key + ","
 			}
 
-			result := y.GraphQL("query{"+helper.ToVariable("delete_"+gqlName)+"(where:{id:{equalTo:\""+id+"\"}}){"+fields+"}}", map[string]interface{}{}, req, res)
+			result := y.GraphQL("query{"+helper.ToVariable("delete_"+gqlName)+"(where:{id:{equalTo:"+graphqlString(id)+"}}){"+fields+"}}", map[string]interface{}{}, req, res)
 
 			res.Json(result.Data)
 		})
@@ -93,7 +108,7 @@ func (y *YekongaData) initializeRestApi() {
 			for key := range model.Fields {
 				fields += key + ","
 			}
-			query := "query{" + gqlName + "(where:{id:{equalTo:\"" + id + "\"}}){" + fields + "}}"
+			query := "query{" + gqlName + "(where:{id:{equalTo:" + graphqlString(id) + "}}){" + fields + "}}"
 			result := y.GraphQL(query, map[string]interface{}{}, req, res)
 
 			res.Json(helper.GetValueOf(result.Data, gqlName))
@@ -130,7 +145,7 @@ func (y *YekongaData) initializeRestApi() {
 				fields += key + ","
 			}
 
-			result := y.GraphQL("query{"+helper.ToVariable("update_"+gqlName)+"(where:{id:{equalTo:\""+id+"\"}}){"+fields+"}}", map[string]interface{}{
+			result := y.GraphQL("query{"+helper.ToVariable("update_"+gqlName)+"(where:{id:{equalTo:"+graphqlString(id)+"}}){"+fields+"}}", map[string]interface{}{
 				"input": input,
 			}, req, res)
 
@@ -149,7 +164,7 @@ func (y *YekongaData) initializeRestApi() {
 				fields += key + ","
 			}
 
-			result := y.GraphQL("query{"+helper.ToVariable("delete_"+gqlName)+"(where:{id:{equalTo:\""+id+"\"}}){"+fields+"}}", map[string]interface{}{
+			result := y.GraphQL("query{"+helper.ToVariable("delete_"+gqlName)+"(where:{id:{equalTo:"+graphqlString(id)+"}}){"+fields+"}}", map[string]interface{}{
 				"input": input,
 			}, req, res)
 

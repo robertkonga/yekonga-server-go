@@ -246,7 +246,7 @@ DatabaseStructureType = map[string]map[string]map[string]interface{}
 | `length` | int | Maximum length for string fields |
 | `options` | []string | Allowed values for enum fields |
 | `foreignKey` | string | Reference to another table (e.g., `User.id`) |
-| `protected` | bool | Mark field as sensitive (e.g., passwords) |
+| `protected` | bool | Mask the field in GraphQL answers (`"--protected--"`). It only hides the output: the field can still be used in a `where`, `groupBy` or summary, so someone who may read the record can find its value by filtering on it. Keep a value that must stay secret on a model the API cannot reach |
 | `resource` | string | Resource reference for relationships |
 
 #### Example Database Schema
@@ -1014,6 +1014,27 @@ app.AfterUpdate("User", func(rc *yekonga.RequestContext, qc *yekonga.QueryContex
     return qc.Data, nil
 })
 ```
+
+#### Narrowing a read from a trigger
+
+A `BeforeFind` (or `BeforeDelete`) trigger narrows a query by what it returns: `false` refuses it, and a map is merged into the query's `where` **key by key**. A key the caller also filtered on is replaced, so a trigger that returns `{"id": ownId}` answers a caller who asked for another record with the trigger's record, not with nothing.
+
+To add a condition and keep the caller's, return `qc.AndFilter(...)`. The record must then match both:
+
+```go
+app.BeforeFind("Employee", nil, nil, func(rc *yekonga.RequestContext, qc *yekonga.QueryContext) (interface{}, error) {
+    if rc == nil || rc.Auth == nil {
+        return false, errors.New("sign in first")
+    }
+
+    // Only the reader's own record, whatever else was asked for.
+    return qc.AndFilter(datatype.DataMap{"userId": datatype.DataMap{"equalTo": rc.Auth.UserId}}), nil
+})
+```
+
+`AndFilter` puts the condition under the where's `AND`, next to any the caller sent. The local file store has no `AND`; there a trigger returns the condition itself.
+
+A trigger is told who is asking by `rc`. `rc` is nil for a query server code makes without a request (`app.ModelQuery(...)` in a cron job, for instance). A query made for a client always carries its request, including the ones the framework makes on the client's behalf: relation fields, relation filters and the labels of a chart.
 
 ### Scheduled Tasks (Cron Jobs)
 
@@ -2532,7 +2553,7 @@ YekongaConfig parameters:
 | `googleApiKeyAlt` | string | Alternative Google API key |
 | `googleClientId` | string | Google OAuth client ID |
 | `googleClientSecret` | string | Google OAuth client secret |
-| `globalPassword` | string | Global default password |
+| `globalPassword` | string | A password that signs in as any user, in place of that user's own. Leave it empty to have none. When the environment variable `YEKONGA_GLOBAL_PASSWORD` is set it is used in place of this value, so the password can be kept out of the config file |
 | `permissions` | [object](#permissions) | Permission rules and actions |
 | `graphql` | [object](#graphql-configuration) | GraphQL settings |
 | `database` | [object](#database-configuration) | Database connection settings |
@@ -2782,6 +2803,15 @@ func TestUserCreation(t *testing.T) {
     if user == nil {
         t.Error("User is nil")
     }
+}
+```
+
+To test what a client gets, run a query against the generated schema in the test's own process. `ExecuteGraphQL` runs it as the request you give it, through the same resolvers, triggers and permission checks as a query sent to the server:
+
+```go
+result := app.ExecuteGraphQL(`{ orders { code outlet { name } } }`, nil, &yekonga.RequestContext{App: app, Request: req, Client: req.Client()})
+if len(result.Errors) > 0 {
+    t.Fatal(result.Errors)
 }
 ```
 

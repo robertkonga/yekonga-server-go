@@ -506,18 +506,14 @@ func (y *YekongaData) AttemptLogin(ctx context.Context, input AttemptData) (*dat
 		if helper.IsNotEmpty(user) {
 			password := helper.GetValueOfString(user, "password")
 
+			// Every login type but OTP proves the password: the type comes
+			// from the client, so none of them may stand in for it.
 			if helper.IsNotEmpty(config.Config.GlobalPassword) && helper.IsNotEmpty(input.Password) && input.Password == config.Config.GlobalPassword {
 				checkPassword = true
 				isGlobalPassword = true
-			} else if input.LoginType == "registration" {
-				checkPassword = true
 			} else {
-				if input.Password == "true" {
-					checkPassword = true
-				} else {
-					err := bcrypt.CompareHashAndPassword([]byte(password), []byte(input.Password))
-					checkPassword = err == nil
-				}
+				err := bcrypt.CompareHashAndPassword([]byte(password), []byte(input.Password))
+				checkPassword = err == nil
 			}
 		}
 	}
@@ -812,10 +808,6 @@ func (y *YekongaData) SetUserPermission(tenantId interface{}, userId string, mod
 }
 
 func (y *YekongaData) GraphQL(query string, variables map[string]interface{}, req *Request, res *Response) *graphql.Result {
-	requestString := query
-	variableValues := variables
-	operationName := ""
-
 	graphqlContext := RequestContext{
 		Auth:         req.Auth(),
 		App:          y,
@@ -825,17 +817,28 @@ func (y *YekongaData) GraphQL(query string, variables map[string]interface{}, re
 		Client:       req.Client(),
 	}
 
-	result := executeGraphql(graphqlExecution{
+	return y.ExecuteGraphQL(query, variables, &graphqlContext)
+}
+
+// ExecuteGraphQL runs query against the server's generated schema as the
+// request in rc, in this process: the same resolvers, triggers and permission
+// checks a client's query goes through. It's GraphQL for a caller that has a
+// RequestContext rather than a Request and a Response, such as a test of an
+// application's guards.
+func (y *YekongaData) ExecuteGraphQL(query string, variables map[string]interface{}, rc *RequestContext) *graphql.Result {
+	parent := context.Background()
+	if rc != nil && rc.Request != nil && rc.Request.HttpRequest != nil {
+		parent = rc.Request.HttpRequest.Context()
+	}
+
+	return executeGraphql(graphqlExecution{
 		Schema:         &y.graphqlBuild.Schema,
 		Cache:          y.graphqlBuild.documentCache,
-		RequestString:  requestString,
-		OperationName:  operationName,
-		VariableValues: variableValues,
-		Context:        &graphqlContext,
-		Parent:         req.HttpRequest.Context(),
+		RequestString:  query,
+		VariableValues: variables,
+		Context:        rc,
+		Parent:         parent,
 	})
-
-	return result
 }
 
 func (y *YekongaData) SetCustomGraphql(

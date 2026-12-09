@@ -553,6 +553,12 @@ func (g *GraphqlAutoBuild) getQueryPaginationField(collection string, foreignKey
 			g.setModelParams(model, &p, foreignKey, targetKey, false)
 
 			data := model.Paginate(nil)
+			if data == nil {
+				// The read was refused (a permission, or a before-find
+				// trigger): an empty page, as a refused list is an empty list.
+				return emptyPage(model), nil
+			}
+
 			if d, ok := (*data)["data"]; ok {
 				if di, oki := d.(*[]datatype.DataMap); oki {
 					g.loadRelatedData(di, model, &p, foreignKey, targetKey)
