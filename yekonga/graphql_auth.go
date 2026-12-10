@@ -268,7 +268,7 @@ func _login(g *GraphqlAutoBuild) *graphql.Field {
 						accessToken := helper.GetValueOfString(user, "token")
 						profileId := helper.GetValueOfString(user, "profileId")
 						tenantId := helper.GetValueOfString(user, "tenantId")
-						adminId := helper.GetValueOfString(user, "adminId")
+						adminId := loginAdminId(user, userId)
 						// permissions := g.yekonga.GetUserPermission(tenantId, userId, moduleName)
 						accessTokenExpireTime := req.App.Config.AccessTokenExpireTime
 						if accessTokenExpireTime <= 0 {
@@ -426,7 +426,7 @@ func _verifyOtp(g *GraphqlAutoBuild) *graphql.Field {
 						accessToken := helper.GetValueOfString(user, "token")
 						profileId := helper.GetValueOfString(user, "profileId")
 						tenantId := helper.GetValueOfString(user, "tenantId")
-						adminId := helper.GetValueOfString(user, "adminId")
+						adminId := loginAdminId(user, userId)
 						permissions := g.yekonga.GetUserPermissionFor(tenantId, profileId, userId, moduleName)
 						accessTokenExpireTime := req.App.Config.AccessTokenExpireTime
 						if accessTokenExpireTime <= 0 {
@@ -980,4 +980,18 @@ func _switchAccount(g *GraphqlAutoBuild) *graphql.Field {
 			return *user, nil
 		},
 	}
+}
+
+// loginAdminId is the adminId a sign-in's refresh token keeps. The login data
+// says whether the user is a system administrator with isAdmin (and role
+// "admin"), not with an adminId; without this every token refreshed from the
+// sign-in lost the administrator's adminId that the first one had.
+func loginAdminId(user datatype.DataMap, userId string) string {
+	if adminId := helper.GetValueOfString(user, "adminId"); adminId != "" {
+		return adminId
+	}
+	if helper.GetValueOfBoolean(user, "isAdmin") || helper.GetValueOfString(user, "role") == "admin" {
+		return userId
+	}
+	return ""
 }
