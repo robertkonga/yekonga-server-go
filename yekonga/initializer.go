@@ -414,6 +414,8 @@ func (y *YekongaData) refreshTokenProcess(req *Request, res *Response, refreshTo
 							Email:        helper.GetValueOfString(data, "email"),
 							Whatsapp:     helper.GetValueOfString(data, "whatsapp"),
 							ModuleName:   moduleName,
+							TenantOwner:  y.isTenantOwner(tenantId, userId),
+							ProfileOwner: y.isProfileOwner(profileId, userId),
 							Roles:        make([]string, 0),
 							Permissions:  tokenPermissions(permissions),
 							ExpiresAt:    today.Add(time.Minute * accessTokenExpireTime),

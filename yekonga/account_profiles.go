@@ -98,9 +98,9 @@ func emptyId(id string) bool {
 	return id == "" || id == "000000000000000000000000"
 }
 
-// isTenantAdmin reports whether userId owns tenantId or is one of its active
-// administrators.
-func (y *YekongaData) isTenantAdmin(tenantId string, userId string) bool {
+// isTenantOwner reports whether userId owns tenantId: the Tenant record's
+// userId.
+func (y *YekongaData) isTenantOwner(tenantId string, userId string) bool {
 	if emptyId(tenantId) || emptyId(userId) {
 		return false
 	}
@@ -109,13 +109,39 @@ func (y *YekongaData) isTenantAdmin(tenantId string, userId string) bool {
 		return false
 	}
 
-	owner := y.ModelQuery(tenantModelName).SkipTenant().SkipBeforeCommit().Exist(datatype.DataMap{
+	return y.ModelQuery(tenantModelName).SkipTenant().SkipBeforeCommit().Exist(datatype.DataMap{
 		"_id":    tenantId,
 		"userId": userId,
 	})
+}
 
-	if owner {
+// isProfileOwner reports whether profileId is userId's own profile: the
+// Profile record's userId. A member or a tenant administrator on it isn't its
+// owner.
+func (y *YekongaData) isProfileOwner(profileId string, userId string) bool {
+	if emptyId(profileId) || emptyId(userId) {
+		return false
+	}
+
+	if _, ok := y.models[profileModelName]; !ok {
+		return false
+	}
+
+	return y.ModelQuery(profileModelName).SkipTenant().SkipBeforeCommit().Exist(datatype.DataMap{
+		"_id":    profileId,
+		"userId": userId,
+	})
+}
+
+// isTenantAdmin reports whether userId owns tenantId or is one of its active
+// administrators.
+func (y *YekongaData) isTenantAdmin(tenantId string, userId string) bool {
+	if y.isTenantOwner(tenantId, userId) {
 		return true
+	}
+
+	if emptyId(tenantId) || emptyId(userId) {
+		return false
 	}
 
 	if _, ok := y.models[tenantUserModelName]; !ok {

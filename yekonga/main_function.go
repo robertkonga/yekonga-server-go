@@ -640,7 +640,6 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 			Domain:       domain,
 			UserId:       userId,
 			ProfileId:    helper.GetValueOfString(user, "profileId"),
-			AdminId:      "",
 			Username:     helper.GetValueOfString(user, "username"),
 			UsernameType: helper.GetValueOfString(user, "usernameType"),
 			Phone:        helper.GetValueOfString(user, "phone"),
@@ -662,8 +661,11 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 			(*user)["tenantId"] = tenantId
 		}
 
+		profileOwner := false
+
 		if helper.IsNotEmpty(profile) {
 			profileId := helper.GetValueOfString(profile, "id")
+			profileOwner = !emptyId(userId) && idString((*profile)["userId"]) == userId
 
 			(*user)["owner"] = false
 			(*user)["profileRole"] = "member"
@@ -671,6 +673,13 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 			(*user)["profileId"] = profileId
 			payloadData.ProfileId = profileId
 		}
+
+		tenantOwner := y.isTenantOwner(idString(payloadData.TenantId), userId)
+
+		(*user)["profileOwner"] = profileOwner
+		(*user)["tenantOwner"] = tenantOwner
+		payloadData.ProfileOwner = profileOwner
+		payloadData.TenantOwner = tenantOwner
 
 		if userIsAdmin {
 			payloadData.AdminId = userId

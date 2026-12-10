@@ -15,6 +15,7 @@ import (
 	mainConfig "github.com/robertkonga/yekonga-server-go/config"
 	"github.com/robertkonga/yekonga-server-go/datatype"
 	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/helper/jwt"
 	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
 )
 
@@ -750,6 +751,56 @@ func TestTenantProfileHosts(t *testing.T) {
 		}
 		if got := login("agency.example.com"); got["profileId"] != own {
 			t.Errorf("on the tenant's host: profile %v, want the user's own %s", got["profileId"], own)
+		}
+	})
+
+	t.Run("login data and the token say whether the user owns the tenant and the profile", func(t *testing.T) {
+		owner := mustCreate(t, y, "User", datatype.DataMap{"username": "olive", "role": "user"})
+		ownersProfile := mustCreate(t, y, "Profile", datatype.DataMap{"userId": owner, "tenantId": agency, "name": "Olive"})
+		mustUpdate(t, y, "Tenant", agency, datatype.DataMap{"userId": owner})
+
+		member := mustCreate(t, y, "User", datatype.DataMap{"username": "max", "role": "user"})
+		membersProfile := mustCreate(t, y, "Profile", datatype.DataMap{"userId": member, "tenantId": agency, "name": "Max"})
+
+		tests := []struct {
+			name, host, user, profileId string
+			tenantOwner, profileOwner   bool
+		}{
+			{"the owner on their own profile", "agency.example.com", owner, ownersProfile, true, true},
+			{"the owner on a profile of the tenant's", "brand-a.com", owner, brandA, true, false},
+			{"a member on their own profile", "agency.example.com", member, membersProfile, false, true},
+			{"a member on a profile of the tenant's", "brand-a.com", member, brandA, false, false},
+		}
+
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				req := newHostRequest(t, y, tt.host)
+				result := y.GetLoginData(&RequestContext{App: y, Request: req, Client: req.Client(), Response: &Response{}}, &LoginData{UserID: tt.user})
+				if result == nil {
+					t.Fatal("no login data")
+				}
+				got := *result
+
+				if got["profileId"] != tt.profileId {
+					t.Fatalf("on profile %v, want %s", got["profileId"], tt.profileId)
+				}
+				if got["tenantOwner"] != tt.tenantOwner || got["profileOwner"] != tt.profileOwner {
+					t.Errorf("login data: tenantOwner %v profileOwner %v, want %v %v", got["tenantOwner"], got["profileOwner"], tt.tenantOwner, tt.profileOwner)
+				}
+
+				var payload TokenPayload
+				if ok, _ := jwt.DecodeJWTInto(helper.GetValueOfString(got, "token"), y.Config.Authentication.SecretToken, &payload); !ok {
+					t.Fatal("not a valid access token")
+				}
+				if payload.TenantOwner != tt.tenantOwner || payload.ProfileOwner != tt.profileOwner {
+					t.Errorf("token: tenantOwner %v profileOwner %v, want %v %v", payload.TenantOwner, payload.ProfileOwner, tt.tenantOwner, tt.profileOwner)
+				}
+
+				// What a refreshed token is given.
+				if y.isTenantOwner(agency, tt.user) != tt.tenantOwner || y.isProfileOwner(tt.profileId, tt.user) != tt.profileOwner {
+					t.Errorf("isTenantOwner/isProfileOwner disagree with the login")
+				}
+			})
 		}
 	})
 

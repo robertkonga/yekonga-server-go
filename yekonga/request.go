@@ -126,6 +126,11 @@ type TokenPayload struct {
 	Email        string `json:"email"`
 	Whatsapp     string `json:"whatsapp"`
 
+	// TenantOwner: the user owns the tenant (the Tenant record's userId).
+	// ProfileOwner: the profile the session is on is the user's own.
+	TenantOwner  bool `json:"tenantOwner"`
+	ProfileOwner bool `json:"profileOwner"`
+
 	Roles       []string  `json:"roles"`
 	Permissions []string  `json:"permissions"`
 	ExpiresAt   time.Time `json:"expiresAt"`
@@ -144,6 +149,8 @@ func (a *TokenPayload) ToMap() map[string]interface{} {
 		"phone":        a.Phone,
 		"email":        a.Email,
 		"whatsapp":     a.Whatsapp,
+		"tenantOwner":  a.TenantOwner,
+		"profileOwner": a.ProfileOwner,
 		"roles":        a.Roles,
 		"permissions":  a.Permissions,
 		"expiresAt":    a.ExpiresAt,
