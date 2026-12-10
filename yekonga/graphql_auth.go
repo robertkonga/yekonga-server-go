@@ -445,8 +445,8 @@ func _verifyOtp(g *GraphqlAutoBuild) *graphql.Field {
 							Email:        helper.GetValueOfString(user, "email"),
 							Whatsapp:     helper.GetValueOfString(user, "whatsapp"),
 							ModuleName:   moduleName,
-							Roles:        make([]string, 0), // ["admin", "finance"],
-							Permissions:  permissions,       // ["payroll.read", "asset.write"],
+							Roles:        make([]string, 0),             // ["admin", "finance"],
+							Permissions:  tokenPermissions(permissions), // ["payroll.read", "asset.write"],
 							ExpiresAt:    helper.GetTimestamp(nil).Add(time.Minute * accessTokenExpireTime),
 						}
 

@@ -57,22 +57,31 @@ var personalProfileLock sync.Mutex
 // A new user's first requests arrive together (the page asks who is signed in
 // from several places at once). Each used to find no profile and make one, so
 // users ended up with two, and both show in the profile list.
-func (y *YekongaData) personalProfile(userId string, tenantId string) *datatype.DataMap {
+func (y *YekongaData) personalProfile(userId, profileId, tenantId string) *datatype.DataMap {
 	personalProfileLock.Lock()
 	defer personalProfileLock.Unlock()
 
-	profile := y.ModelQuery(profileModelName).SkipBeforeCommit().Where("userId", userId).FindOne(nil)
+	profileWhere := datatype.DataMap{"userId": userId, "tenantId": tenantId}
+
+	if helper.IsNotEmpty(profileId) {
+		profileWhere["profileId"] = profileId
+	}
+
+	profile := y.ModelQuery(profileModelName).SkipBeforeCommit().WhereAll(profileWhere).FindOne(nil)
+
 	if helper.IsNotEmpty(profile) {
 		return profile
 	}
 
-	result := y.ModelQuery(profileModelName).SkipBeforeCommit().Create(datatype.DataMap{
+	profileData := datatype.DataMap{
 		"userId":    userId,
 		"tenantId":  tenantId,
-		"name":      "Private Profile",
+		"name":      "Personal Profile",
 		"updatedAt": helper.GetTimestamp(nil),
 		"createdAt": helper.GetTimestamp(nil),
-	})
+	}
+
+	result := y.ModelQuery(profileModelName).SkipBeforeCommit().Create(profileData)
 
 	if helper.IsNotEmpty(result) {
 		created := helper.ToDataMap(result)

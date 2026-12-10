@@ -415,7 +415,7 @@ func (y *YekongaData) refreshTokenProcess(req *Request, res *Response, refreshTo
 							Whatsapp:     helper.GetValueOfString(data, "whatsapp"),
 							ModuleName:   moduleName,
 							Roles:        make([]string, 0),
-							Permissions:  permissions,
+							Permissions:  tokenPermissions(permissions),
 							ExpiresAt:    today.Add(time.Minute * accessTokenExpireTime),
 						}
 

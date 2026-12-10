@@ -146,9 +146,6 @@ func (y *YekongaData) CreatePayment(req *Request, provider string, input payment
 		metadata["metadata"] = input.Metadata
 	}
 
-	console.Log(PaymentModelName, helper.TypeOf(req))
-	console.Log(PaymentModelName, metadata)
-
 	now := time.Now()
 	createdData := datatype.DataMap{
 		"provider":       strings.ToLower(strings.TrimSpace(provider)),
@@ -169,10 +166,7 @@ func (y *YekongaData) CreatePayment(req *Request, provider string, input payment
 		"createdAt": now,
 		"updatedAt": now,
 	}
-	console.Log("createdData", createdData)
 	created := y.modelQueryFor(req, PaymentModelName).Create(createdData)
-	console.Log("gateways", gateways)
-	console.Log("created", created)
 
 	record, err := toPaymentRecord(created)
 	if err != nil {

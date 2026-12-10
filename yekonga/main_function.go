@@ -281,6 +281,7 @@ func (y *YekongaData) GetUser(value interface{}, canCreate bool) *datatype.DataM
 	const userPermissionModelName = "AuthUserPermission"
 	var userId string
 	var tenantId string
+	var profileId string
 	var username string
 	var usernameType string = "phone"
 	var moduleName string
@@ -306,6 +307,7 @@ func (y *YekongaData) GetUser(value interface{}, canCreate bool) *datatype.DataM
 		}
 
 		userId = helper.GetValueOfString(value, "userId")
+		profileId = helper.GetValueOfString(value, "profileId")
 		tenantId = helper.GetValueOfString(value, "tenantId")
 		username = helper.GetValueOfString(value, "username")
 		usernameType = helper.GetValueOfString(value, "usernameType")
@@ -387,11 +389,7 @@ func (y *YekongaData) GetUser(value interface{}, canCreate bool) *datatype.DataM
 			y.ModelQuery(userModelName).SkipBeforeCommit().Where("id", userId).Update(dataToUpdate, nil)
 		}
 
-		profile := y.ModelQuery(profileModelName).SkipBeforeCommit().Where("userId", userId).FindOne(nil)
-
-		if helper.IsEmpty(profile) {
-			profile = y.personalProfile(userId, tenantId)
-		}
+		profile := y.personalProfile(userId, profileId, tenantId)
 
 		if helper.IsNotEmpty(profile) {
 			(*user)["profileId"] = helper.GetValueOf(profile, "id")
@@ -570,8 +568,9 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 	const userModelName = "User"
 	var profile *datatype.DataMap
 	var userId string = input.UserID
+	var profileId string = input.ProfileID
 
-	user := y.GetUser(datatype.DataMap{"userId": userId, "tenantId": tenantId}, false)
+	user := y.GetUser(datatype.DataMap{"userId": userId, "tenantId": tenantId, "profileId": profileId}, false)
 
 	publicKeys := []string{
 		"id",
@@ -597,6 +596,8 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 		"usernameType",
 		"whatsapp",
 		"owner",
+		"profileOwner",
+		"tenantOwner",
 		"profileRole",
 		"profileName",
 		"profileId",
@@ -638,18 +639,18 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 			TenantId:     tenantId,
 			Domain:       domain,
 			UserId:       userId,
+			ProfileId:    helper.GetValueOfString(user, "profileId"),
+			AdminId:      "",
 			Username:     helper.GetValueOfString(user, "username"),
 			UsernameType: helper.GetValueOfString(user, "usernameType"),
 			Phone:        helper.GetValueOfString(user, "phone"),
 			Email:        helper.GetValueOfString(user, "email"),
 			Whatsapp:     helper.GetValueOfString(user, "whatsapp"),
 			ModuleName:   input.ModuleName,
-			Roles:        make([]string, 0), // ["admin", "finance"],
-			Permissions:  permissions,       // ["payroll:salary:view", "asset:item:update"], as a refreshed token has
+			Roles:        make([]string, 0),             // ["admin", "finance"],
+			Permissions:  tokenPermissions(permissions), // ["payroll:salary:view", "asset:item:update"], as a refreshed token has
 			ExpiresAt:    time.Now().Add(time.Minute * accessTokenExpireTime),
 		}
-
-		// console.Info("payloadData", payloadData)
 
 		userRole := helper.GetValueOf(user, "role")
 		userIsAdmin := (userRole == "1" || userRole == "admin")

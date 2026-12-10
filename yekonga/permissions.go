@@ -160,6 +160,23 @@ func (p *UserPermissions) EntryAllows(model string, entryId string, action strin
 	return entryAllows(p.Entries[permissionModelName(model)][entryId], action)
 }
 
+// tokenPermissions is the list of permission codes an access token carries.
+// Someone holding "access:all" (a tenant's owner gets every code of the
+// module besides) carries only that: it already allows everything wherever a
+// token is checked, and the whole list (370 codes for events) made the token
+// about 15 KB. Browsers drop a cookie over 4 KB, and nginx refuses the
+// response (502, "upstream sent too big header"). The client still gets the
+// whole list with the signed-in user (/me, login).
+func tokenPermissions(codes []string) []string {
+	for _, code := range codes {
+		if code == accessAllPermission {
+			return []string{accessAllPermission}
+		}
+	}
+
+	return codes
+}
+
 // seal is called once the permissions are complete.
 func (p *UserPermissions) seal() {
 	p.patterns = p.patterns[:0]
