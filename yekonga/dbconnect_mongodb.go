@@ -28,13 +28,17 @@ type mongodbConnection struct {
 }
 
 func (con *mongodbConnection) collection() *mongo.Collection {
-
 	// Get collection
-	collection := con.client.
-		Database(con.query.Model.DatabaseSetting.DatabaseName).
-		Collection(con.query.Model.Collection)
+	db := con.client.Database(con.query.Model.DatabaseSetting.DatabaseName)
 
-	return collection
+	if helper.IsNotEmpty(db) {
+		collection := db.Collection(con.query.Model.Collection)
+
+		return collection
+	}
+
+	logger.Error("mongodbConnection <*mongo.Database> is nil")
+	return &mongo.Collection{}
 }
 
 // readCtx is the context for reads: cancelled if the request's client
