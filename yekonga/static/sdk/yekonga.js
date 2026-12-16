@@ -770,11 +770,11 @@ const processRequestWithToken = async ({ url, body, headers, method = "POST", re
 
         if (body) requestInit.body = encrypted ? await yekongaEncryptBody(encryption, body) : body;
 
-        const response = await fetch(url, requestInit);
+        const res = await fetch(url, requestInit);
 
-        if (response.status == 401) {
+        if ([401].includes(res.status)) {
             if (retry) {
-                let status = await window.$refreshAccessToken(null, url);
+                let status = await window.$refreshAccessToken(null);
 
                 if (status) {
                     return await processRequestWithToken({ url, body, headers, method, retry: false })
@@ -784,12 +784,12 @@ const processRequestWithToken = async ({ url, body, headers, method = "POST", re
 
         // A response that isn't an envelope (another route, or the server
         // refused the request) comes back from decrypt as it is.
-        const data = await encryption.decrypt(await response.json());
+        const data = await encryption.decrypt(await res.json());
 
         // Check for GraphQL errors at the top level
         if (data.errors && data.errors.length > 0) {
             return {
-                status: response.status,
+                status: res.status,
                 data: data.data || null,
                 errors: data.errors,
             };
@@ -797,7 +797,7 @@ const processRequestWithToken = async ({ url, body, headers, method = "POST", re
 
         // console.log("processRequestWithToken", data)
         return {
-            status: response.status,
+            status: res.status,
             data: data.data || data, // handle cases where data is returned directly
             errors: [],
         };
@@ -814,9 +814,7 @@ const processRequestWithToken = async ({ url, body, headers, method = "POST", re
 window.$refreshAccessToken = async (moduleName, url) => {
     if (!window.isRefreshing) {
         window.isRefreshing = true;
-
-        let authBase = (window.$authBase)? window.$authBase: `/auth`;
-
+        const authBase = (window.$authBase)? window.$authBase: `/auth`;
         const response = await fetch(url? url: `${authBase}/refresh`, {
                 method: 'GET',
                 credentials: 'include',  // Ensure cookies are sent with the request
@@ -829,7 +827,6 @@ window.$refreshAccessToken = async (moduleName, url) => {
         if (![401,402,403].includes(response.status)) {
             try {
                 const data = await response.json();
-
                 if (
                     data
                     && (
@@ -865,6 +862,6 @@ window.$refreshAccessToken = async (moduleName, url) => {
                 clearInterval(timer);
                 resolve(window.lastRefreshingStatus)
             }
-        }, 50)
+        }, 100)
     }))
 }

@@ -403,17 +403,29 @@ func (y *YekongaData) initializerOtherRoutes() {
 		client := *req.Client()
 		var content []byte
 
-		var config string = "window.YekongaServer = {};\n" +
-			"window.YekongaServer.Applications = {};\n" +
-			"window.socket = null;\n" +
-			"window.socketSystem = null;\n" +
-			"window.YekongaServer.host = '" + client.Host + "';\n" +
-			"window.YekongaServer.proto = '" + client.Proto + "';\n" +
-			"window.YekongaServer.port = '" + client.Port + "';\n" +
-			"window.YekongaServer.tenantId = '" + helper.GetValueOfString(wetConfig.Config, "tenantId") + "';\n" +
-			"window.YekongaServer.baseUrl = '" + helper.GetValueOfString(wetConfig.Config, "baseUrl") + "';\n" +
-			"window.YekongaServer.graphql = '" + y.AppendBaseUrl(y.Config.Graphql.ApiRoute) + "';\n" +
-			"window.YekongaServer.encryption = " + helper.ToJson(y.encryptionWebConfig()) + ";"
+		config := fmt.Sprintf(`window.YekongaServer = {};
+			window.YekongaServer.Applications = {};
+			window.socket = null;
+			window.socketSystem = null;
+			window.YekongaServer.host = %s;
+			window.YekongaServer.proto = %s;
+			window.YekongaServer.port = %s;
+			window.YekongaServer.tenantId = %s;
+			window.YekongaServer.baseUrl = %s;
+			window.YekongaServer.graphql = %s;
+			window.YekongaServer.encryption = %s;
+			if(typeof window.$authUrl == "undefined") { window.$authUrl = %s; }
+			if(typeof window.$authBase == "undefined") { window.$authBase = %s; }`,
+			helper.ToJson(client.Host),
+			helper.ToJson(client.Proto),
+			helper.ToJson(client.Port),
+			helper.ToJson(helper.GetValueOfString(wetConfig.Config, "tenantId")),
+			helper.ToJson(helper.GetValueOfString(wetConfig.Config, "baseUrl")),
+			helper.ToJson(y.AppendBaseUrl(y.Config.Graphql.ApiRoute)),
+			helper.ToJson(y.encryptionWebConfig()),
+			helper.ToJson(y.AppendBaseUrl("/")),
+			helper.ToJson(y.AppendBaseUrl("/")),
+		)
 
 		scripts += config + "\n"
 

@@ -211,6 +211,16 @@ func (a *ClientPayload) OriginDomain() string {
 	return helper.ExtractDomain(domain)
 }
 
+func (a *ClientPayload) HostDomain() string {
+	domain := a.Origin
+
+	if !helper.IsIP(a.Host) && helper.IsNotEmpty(a.Host) {
+		domain = a.Host
+	}
+
+	return helper.ExtractDomain(domain)
+}
+
 // Request represents an HTTP request with additional context
 type Request struct {
 	HttpRequest   *http.Request

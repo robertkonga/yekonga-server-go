@@ -15,6 +15,13 @@ import (
 // Define custom middleware keys
 type MiddlewareType string
 
+// tokenPaths are the routes where a missing or invalid access token isn't an
+// error: exact paths, and path.Match patterns.
+type tokenPaths struct {
+	exact    []string
+	patterns []string
+}
+
 const (
 	GlobalMiddleware  MiddlewareType = "global"
 	InitMiddleware    MiddlewareType = "init"
@@ -164,57 +171,6 @@ func TenantCatchMiddleware(req *Request, res *Response) (int, error) {
 	return http.StatusOK, nil
 }
 
-// tokenPaths are the routes where a missing or invalid access token isn't an
-// error: exact paths, and path.Match patterns.
-type tokenPaths struct {
-	exact    []string
-	patterns []string
-}
-
-// tokenOptionalPaths is built once: it only depends on config.
-func (y *YekongaData) tokenOptionalPaths() *tokenPaths {
-	y.tokenPathsOnce.Do(func() {
-		config := y.Config
-		y.tokenPaths = &tokenPaths{
-			exact: []string{
-				y.AppendBaseUrl("me"),
-				y.AppendBaseUrl("logout"),
-				y.AppendBaseUrl("refresh"),
-				y.AppendBaseUrl("languages"),
-				y.AppendBaseUrl("excel-to-csv"),
-				y.AppendBaseUrl("upload"),
-				y.AppendBaseUrl("upload-files"),
-				y.AppendBaseUrl("config/data"),
-				y.AppendBaseUrl("config/report"),
-				y.AppendBaseUrl("permissions"),
-				y.AppendBaseUrl("config"),
-				y.AppendBaseUrl("tenant"),
-				y.AppendBaseUrl("tenant-config"),
-				y.AppendBaseUrl("theme.css"),
-				y.AppendBaseUrl("custom-style.css"),
-				y.AppendBaseUrl("generate/qrcode.png"),
-				y.AppendBaseUrl("generate/qrcode.svg"),
-				y.AppendBaseUrl(config.RestApi),
-				y.AppendBaseUrl(config.RestAuthApi),
-				y.AppendBaseUrl(config.Graphql.ApiRoute),
-				y.AppendBaseUrl(config.Graphql.ApiAuthRoute),
-			},
-			patterns: []string{
-				y.AppendBaseUrl("me/*"),
-				y.AppendBaseUrl("refresh/*"),
-				y.AppendBaseUrl("download/*"),
-				y.AppendBaseUrl("download/drive/*"),
-				y.AppendBaseUrl("translations/*"),
-				y.AppendBaseUrl("tenant-by-profile/*"),
-				y.AppendBaseUrl("image/*"),
-				y.AppendBaseUrl("yekonga.io*"),
-			},
-		}
-	})
-
-	return y.tokenPaths
-}
-
 // Middleware to add token as a string
 func TokenMiddleware(req *Request, res *Response) (int, error) {
 	app := req.App
@@ -235,14 +191,18 @@ func TokenMiddleware(req *Request, res *Response) (int, error) {
 
 	currentPath := req.HttpRequest.URL.Path
 	optional := app.tokenOptionalPaths()
-	requireValidToken := !helper.Contains(optional.exact, currentPath)
+	requireValidToken := helper.Contains(optional.exact, currentPath)
 	for _, pattern := range optional.patterns {
-		if !requireValidToken {
+		if requireValidToken {
 			break
 		}
 		if helper.MatchPath(currentPath, pattern) {
-			requireValidToken = false
+			requireValidToken = true
 		}
+	}
+
+	if req.App.isStaticPath(currentPath) {
+		requireValidToken = false
 	}
 
 	// Allow any static file within public directories
@@ -254,8 +214,13 @@ func TokenMiddleware(req *Request, res *Response) (int, error) {
 		}
 	}
 
-	if req.App.isStaticPath(currentPath) {
-		requireValidToken = false
+	// Allow any static file within public directories
+	for _, v := range req.App.guardedRoutes {
+		guardPath := app.AppendBaseUrl(v)
+		if strings.HasPrefix(currentPath, guardPath) || helper.MatchPath(currentPath, guardPath) {
+			requireValidToken = true
+			break
+		}
 	}
 
 	var isValid bool
@@ -376,10 +341,20 @@ func TokenMiddleware(req *Request, res *Response) (int, error) {
 	}
 
 	if requireValidToken && config.AuthorizedOnly {
-		if !(helper.IsNotEmpty(masterKey) && masterKey == config.MasterKey) && (requireValidToken && helper.IsEmpty(accessToken)) {
+		if helper.IsEmpty(accessToken) && helper.IsEmpty(masterKey) {
 			if isJson {
 				return http.StatusUnauthorized, errors.New("Must be authorized/login")
 			}
+
+			return http.StatusTemporaryRedirect, errors.New(req.App.AppendBaseUrl(logoutUrl))
+		}
+
+		if helper.IsNotEmpty(masterKey) && masterKey != config.MasterKey {
+			if isJson {
+				return http.StatusUnauthorized, errors.New("Invalid master key")
+			}
+
+			return http.StatusTemporaryRedirect, errors.New(req.App.AppendBaseUrl(logoutUrl))
 		}
 	}
 
@@ -507,4 +482,53 @@ func MasterKeyMiddleware(req *Request, res *Response) (int, error) {
 	}
 
 	return http.StatusOK, nil
+}
+
+// tokenOptionalPaths is built once: it only depends on config.
+func (y *YekongaData) tokenOptionalPaths() *tokenPaths {
+	y.tokenPathsOnce.Do(func() {
+		config := y.Config
+		y.tokenPaths = &tokenPaths{
+			exact: []string{
+				y.AppendBaseUrl("me"),
+				y.AppendBaseUrl("permissions"),
+				y.AppendBaseUrl(config.RestApi),
+				y.AppendBaseUrl(config.Graphql.ApiRoute),
+			},
+			patterns: []string{
+				y.AppendBaseUrl("me/*"),
+				y.AppendBaseUrl("refresh/*"),
+			},
+
+			// exact: []string{
+			// 	y.AppendBaseUrl("logout"),
+			// 	y.AppendBaseUrl("refresh"),
+			// 	y.AppendBaseUrl("languages"),
+			// 	y.AppendBaseUrl("excel-to-csv"),
+			// 	y.AppendBaseUrl("upload"),
+			// 	y.AppendBaseUrl("upload-files"),
+			// 	y.AppendBaseUrl("config/data"),
+			// 	y.AppendBaseUrl("config/report"),
+			// 	y.AppendBaseUrl("config"),
+			// 	y.AppendBaseUrl("tenant"),
+			// 	y.AppendBaseUrl("tenant-config"),
+			// 	y.AppendBaseUrl("theme.css"),
+			// 	y.AppendBaseUrl("custom-style.css"),
+			// 	y.AppendBaseUrl("generate/qrcode.png"),
+			// 	y.AppendBaseUrl("generate/qrcode.svg"),
+			// 	y.AppendBaseUrl(config.RestAuthApi),
+			// 	y.AppendBaseUrl(config.Graphql.ApiAuthRoute),
+			// },
+			// patterns: []string{
+			// 	y.AppendBaseUrl("download/*"),
+			// 	y.AppendBaseUrl("download/drive/*"),
+			// 	y.AppendBaseUrl("translations/*"),
+			// 	y.AppendBaseUrl("tenant-by-profile/*"),
+			// 	y.AppendBaseUrl("image/*"),
+			// 	y.AppendBaseUrl("yekonga.io*"),
+			// },
+		}
+	})
+
+	return y.tokenPaths
 }

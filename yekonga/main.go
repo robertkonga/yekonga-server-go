@@ -88,6 +88,7 @@ type YekongaData struct {
 	cronjob                *Cronjob
 	mut                    sync.RWMutex
 	publicRoutes           []string
+	guardedRoutes          []string
 	rateLimiter            *rateLimiterStore
 	rateLimiterOnce        sync.Once
 	errorGuard             *errorGuard
@@ -701,6 +702,10 @@ func (y *YekongaData) RegisterCronjobOn(name string, frequency JobFrequency, tim
 
 func (y *YekongaData) SetPublicRoute(route string) {
 	y.publicRoutes = append(y.publicRoutes, route)
+}
+
+func (y *YekongaData) SetGuardRoute(route string) {
+	y.guardedRoutes = append(y.guardedRoutes, route)
 }
 
 // ServeHTTP implements the http.Handler interface
