@@ -77,7 +77,7 @@ class YekongaCloudFunction {
 
   /// Replaces the query of the listener [name] and runs it.
   void liveUpdate(String query, String name) {
-    final listener = _listeners[name];
+    final listener = _listeners[name];  
     if (listener == null) return;
 
     listener.query = query;
