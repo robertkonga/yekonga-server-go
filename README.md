@@ -34,7 +34,7 @@ A comprehensive, production-ready Go server framework that provides out-of-the-b
 - **App Keys** - Application-level authentication and authorization
 - **CORS Support** - Cross-Origin Resource Sharing configuration
 - **SSL/TLS** - Secure HTTPS connections
-- **End-to-End Encryption** - Optional encryption for sensitive data
+- **End-to-End Encryption** - Optional payload encryption for the GraphQL routes, REST API and socket queries ([details](#end-to-end-encryption))
 
 ### Developer Experience
 - **Configuration Management** - JSON-based configuration
@@ -48,6 +48,7 @@ A comprehensive, production-ready Go server framework that provides out-of-the-b
 - **Data Models** - Automatic data model generation from database schema
 - **Query Charts** - Analytics and data aggregation support
 - **OTP & SMS** - One-Time Password and SMS integration
+- **AI** - Chat with an AI model (Claude, OpenAI, Gemini, DeepSeek, Meta, Azure OpenAI) from routes, cloud functions and triggers
 - **Admin Dashboard** - Built-in admin dashboard support
 - **API Documentation** - Auto-generated API playground
 
@@ -62,6 +63,10 @@ A comprehensive, production-ready Go server framework that provides out-of-the-b
   - [GraphQL Queries](#graphql-queries)
   - [GraphQL Mutations](#graphql-mutations)
   - [GraphQL Subscriptions](#graphql-subscriptions)
+- [Tenant Profiles](#tenant-profiles)
+- [Permissions](#permissions)
+- [Offline Sync (Cloud + Edge)](#offline-sync-cloud--edge)
+- [AI](#ai)
 - [Helper Functions Reference](#helper-functions-reference)
   - [Type Conversion](#type-conversion)
   - [Type Checking](#type-checking)
@@ -72,6 +77,7 @@ A comprehensive, production-ready Go server framework that provides out-of-the-b
   - [Network Operations](#network-operations)
   - [Data Validation](#data-validation)
 - [Authentication](#authentication)
+- [End-to-End Encryption](#end-to-end-encryption)
 - [Configuration](#configuration)
 - [Project Structure](#project-structure)
 - [Testing](#testing)
@@ -129,6 +135,7 @@ Create `config.json` in your project root:
     "registerUserOnOtp": true,
     "sendOtpToSmsAndWhatsapp": false,
     "endToEndEncryption": false,
+    "endToEndEncryptionMode": "legacy",
     "authPlaygroundEnable": true,
     "apiPlaygroundEnable": true,
     "enableDashboard": true,
@@ -239,7 +246,7 @@ DatabaseStructureType = map[string]map[string]map[string]interface{}
 | `length` | int | Maximum length for string fields |
 | `options` | []string | Allowed values for enum fields |
 | `foreignKey` | string | Reference to another table (e.g., `User.id`) |
-| `protected` | bool | Mark field as sensitive (e.g., passwords) |
+| `protected` | bool | Mask the field in GraphQL answers (`"--protected--"`). It only hides the output: the field can still be used in a `where`, `groupBy` or summary, so someone who may read the record can find its value by filtering on it. Keep a value that must stay secret on a model the API cannot reach |
 | `resource` | string | Resource reference for relationships |
 
 #### Example Database Schema
@@ -1008,6 +1015,27 @@ app.AfterUpdate("User", func(rc *yekonga.RequestContext, qc *yekonga.QueryContex
 })
 ```
 
+#### Narrowing a read from a trigger
+
+A `BeforeFind` (or `BeforeDelete`) trigger narrows a query by what it returns: `false` refuses it, and a map is merged into the query's `where` **key by key**. A key the caller also filtered on is replaced, so a trigger that returns `{"id": ownId}` answers a caller who asked for another record with the trigger's record, not with nothing.
+
+To add a condition and keep the caller's, return `qc.AndFilter(...)`. The record must then match both:
+
+```go
+app.BeforeFind("Employee", nil, nil, func(rc *yekonga.RequestContext, qc *yekonga.QueryContext) (interface{}, error) {
+    if rc == nil || rc.Auth == nil {
+        return false, errors.New("sign in first")
+    }
+
+    // Only the reader's own record, whatever else was asked for.
+    return qc.AndFilter(datatype.DataMap{"userId": datatype.DataMap{"equalTo": rc.Auth.UserId}}), nil
+})
+```
+
+`AndFilter` puts the condition under the where's `AND`, next to any the caller sent. The local file store has no `AND`; there a trigger returns the condition itself.
+
+A trigger is told who is asking by `rc`. `rc` is nil for a query server code makes without a request (`app.ModelQuery(...)` in a cron job, for instance). A query made for a client always carries its request, including the ones the framework makes on the client's behalf: relation fields, relation filters and the labels of a chart.
+
 ### Scheduled Tasks (Cron Jobs)
 
 ```go
@@ -1085,6 +1113,449 @@ app.Get("/products/:id", func(req *yekonga.Request, res *yekonga.Response) {
     res.Status(200)
     res.Header("Content-Type", "application/json")
     res.Json(product)
+})
+```
+
+---
+
+## Tenant Profiles
+
+With `hasTenant`, each tenant is reached on its own domain. `hasTenantProfile` adds a level below that: a tenant (an agency, say) can have several **profiles** (its brands or branches), each on its own domain. A request on a profile's domain is served as the profile's tenant and bound to that profile.
+
+```json
+{
+  "hasTenant": true,
+  "hasTenantProfile": true
+}
+```
+
+A profile is a record of the built-in `Profile` model with a `tenantId`. Like a tenant, it's found by any of four fields, each holding a full host name:
+
+```go
+app.ModelQuery("Profile").Create(datatype.DataMap{
+    "tenantId":     agencyId,
+    "name":         "Brand A",
+    "subdomain":    "brand-a.agency.com", // a host under the tenant's domain
+    "customDomain": "brand-a.com",        // or the profile's own domain
+})
+```
+
+| Request host | Tenant | Profile |
+|--------------|--------|---------|
+| `agency.com` (the tenant's `domain`, `subdomain`, `customDomain` or `customSubdomain`) | the agency | none |
+| `brand-a.agency.com`, `brand-a.com` (a profile's) | the agency | Brand A |
+| anything else | none: `404 Tenant not found` | none |
+
+In a handler, middleware, trigger or cloud function:
+
+```go
+app.Get("/about", func(req *yekonga.Request, res *yekonga.Response) {
+    tenantId := req.TenantId()   // the agency, on any of its hosts
+    profileId := req.ProfileId() // "" unless the host is one of its profiles'
+    profile := req.Profile()     // the Profile record, or nil
+
+    res.Json(datatype.DataMap{"tenantId": tenantId, "profileId": profileId, "name": profile["name"]})
+})
+```
+
+- `GET /tenant`, `GET /tenant-config` and the web config include `profileId` and `profileName` on a profile's host, so a front end knows where it landed before anyone signs in.
+- Signing in on a profile's domain puts that profile in the access and refresh tokens (`Auth().ProfileID`), whichever profile the user would otherwise sign in with. A token is only valid on the domain it was issued for, so a session on one profile's domain can't be replayed on another's.
+- `req.SetProfile(profile)` binds a request yourself, from an init middleware (`app.Middleware(fn, yekonga.InitMiddleware)`), when the profile comes from something other than the host. Check that the profile belongs to `req.TenantId()` before binding it.
+
+Rules for the hosts:
+
+- Tenants are matched before profiles, so a profile can't take over a tenant's host.
+- The server's own `domain` and `domainAlias` never resolve to a profile.
+- A profile without a `tenantId` (the personal profile every user gets) never resolves.
+- Hosts are cached for `cache.tenantSeconds` (30s by default), misses included. Writes to `Profile` or `Tenant` made through `ModelQuery` clear the cache at once.
+
+### A profile's own settings
+
+A tenant's settings are its `TenantConfig` record. A profile can have a `ProfileConfig` record with the same fields; on that profile's domains, every setting it sets replaces the tenant's. Anything it leaves out stays the tenant's, and the tenant's own domains and its other profiles are unaffected.
+
+```go
+app.ModelQuery("ProfileConfig").Create(datatype.DataMap{
+    "tenantId":     agencyId,
+    "profileId":    brandAId,
+    "defaultTheme": "darkTheme",
+    "lightTheme": map[string]interface{}{
+        "logo":     "/uploads/brand-a.png",
+        "semantic": map[string]interface{}{"primary": "#ff0000"},
+    },
+})
+```
+
+| Setting | On the profile's domains |
+|---------|--------------------------|
+| `lightTheme`, `darkTheme`, `websiteConfig` | merged key by key, however deep: the profile above gets its own logo and primary colour and keeps the rest of the tenant's theme |
+| `defaultTheme`, `language`, `publicCanRegister`, `hasMembership` | the profile's value |
+| `smtp`, `sms`, `whatsapp` | the profile's, taken whole, so one account's credentials are never mixed with another's |
+| `payment` | not overridden: payments use the tenant's gateways |
+
+A setting that is `null`, `""` or an empty object isn't set, so a form saved with a field left blank doesn't blank the tenant's value; `false` is a value. The result is what `req.Tenant()`, `GET /tenant-config`, `/theme.css` and the web config give on that host, so existing front ends pick the profile's theme up without changes. A change to a `ProfileConfig` made through `ModelQuery` applies at once.
+
+Like `TenantConfig`, `ProfileConfig` holds gateway credentials, so it gets the same default `BeforeFind` protection as the other built-in tenant models.
+
+### Who can change a profile's domains
+
+A host belongs to one tenant or one profile. A create or update that gives a profile a host is refused when the host is the server's own, a tenant's or another profile's, and a tenant can't take a host a profile has. Hosts are stored trimmed and in lower case. Hosts can't be set with an import.
+
+From a client (GraphQL, or any query that has the request), giving a profile a host, taking one away, or moving a profile that has hosts to another tenant also needs the caller to be one of:
+
+- the tenant's owner (`Tenant.userId`) or one of its administrators (an active `TenantUser` with role `admin`), for every tenant involved;
+- a system administrator (a user with role `admin`);
+- a request with the master key.
+
+Anyone else gets `only an administrator of the tenant can change a profile's domains`. Everything else about a profile stays editable as before, and saving a form that sends the domain back unchanged isn't a change. Code that runs without a request (`app.ModelQuery("Profile")` in a cron job or at startup) isn't restricted in who, only in which hosts.
+
+Only writes made after `hasTenantProfile` is on are checked. Look for hosts that two records already share before turning it on.
+
+### Data per profile
+
+A model in `database.json` with a `profileId` field is per profile. On a profile's domain it's scoped to that profile the way a model with `tenantId` is scoped to the tenant:
+
+```json
+"products": {
+  "tenantId":  { "type": "ID", "foreignKey": "Tenant.id" },
+  "profileId": { "type": "ID", "foreignKey": "Profile.id" },
+  "name":      { "type": "String" }
+}
+```
+
+| Request host | Reads, updates, deletes | Creates and imports |
+|--------------|-------------------------|---------------------|
+| a profile's (`brand-a.com`) | that profile's records only, whatever `profileId` the client filters by | stamped with that profile, whatever `profileId` the client sends |
+| the tenant's own (`agency.com`) | every profile's records of the tenant | `profileId` as sent |
+
+This covers the generated GraphQL API (relations included) and every `ModelQuery` that has the request: `app.ModelQuery("Product").SetRequest(req, res)` in your own routes, and the queries cloud functions and triggers are handed. An update on a profile's domain can't move a record to another profile.
+
+- Models without a `profileId` (a tenant-wide category list, say) are shared by the tenant's profiles.
+- The framework's own models (`RefreshToken`, `Payment`, `AuditTrail`, ...) are never scoped by profile, though many record a `profileId`.
+- The profile is the one the request landed on, not the signed-in user's: on the tenant's own domain nothing is scoped by profile, whoever is signed in. Limit what a user sees there with permissions or a trigger.
+- `ModelQuery("Product").SetRequest(req, res).SkipProfile()` reads across the tenant's profiles from a profile's domain; `SkipTenant()` implies it. In a trigger, `ClearProfileId()` also removes the filter already added. A query without a request isn't scoped at all.
+- Records created before a model had a `profileId`, or on the tenant's domain without one, belong to no profile: they show on the tenant's domain only.
+
+---
+
+## Permissions
+
+With `permissions.enforce` on, every model action a client asks for is checked against what its user may do, before it runs. Off (the default), nothing is checked.
+
+```json
+"permissions": {
+  "enforce": true,
+  "moduleName": "events",
+  "guestActions": ["events:venue:view"]
+}
+```
+
+**What is checked.** The generated GraphQL API, the REST API (`/api/...`) and the socket `graphql-request` event: relations, counts, sums, charts, downloads and imports included. Queries your own code makes (`app.ModelQuery(...)` in routes, cloud functions, triggers and cron jobs) are not, so server logic keeps working whoever calls it. To have one checked, add `.Authorize()`:
+
+```go
+app.ModelQuery("Ticket").SetRequest(req, res).Authorize().Find(nil)
+```
+
+The framework's own models (`User`, `Profile`, `Payment`, ...) aren't covered: they keep the protection they have.
+
+### Codes
+
+A permission is a code, `<module>:<model>:<action>`: `events:event:update`, `promo:fieldOfficer:view`. The model is its singular name in camelCase; the action is one of:
+
+| Model action | Code action |
+|--------------|-------------|
+| find, count, sum, summary, chart, download | `view` |
+| create, import of a new record | `create` |
+| update, import over an existing record | `update` |
+| delete | `delete` |
+
+A user who holds the code can do that to every record their tenant and profile let them see. If a module has no `:update` codes, let `create` stand for it: `"actionCodes": {"update": ["update", "create"]}`.
+
+Where the codes come from:
+
+- **On the authorization server**: the user's `AuthUserPermission` records in the request's tenant, and the codes of the groups those records put the user in (`AuthGroupPermission`). A record without a `profileId` counts on every profile of the tenant; one with a `profileId` only when the session is on that profile.
+- **On any other server**: the `permissions` claim of the access token, which the authorization server fills at login, refresh and `switchAccount` with the codes for the session's profile.
+- `authActions` for every signed-in user, `guestActions` for a request without one.
+
+Not checked at all: a request with the master key, and a system administrator's. The tenant's owner and administrators (`TenantUser` with role `admin`), and holders of `access:all`, may do everything in their tenant.
+
+### One record, and what belongs to it
+
+Someone without a model's codes can be given a single record: one event, one project, one order.
+
+```go
+app.GrantEntry(tenantId, "", userId, "Event", eventId, []string{yekonga.PermissionUpdate})
+app.RevokeEntry(tenantId, "", userId, "Event", eventId)
+```
+
+The second argument is a profile: `""` grants it on every profile of the tenant. Grants are `AuthEntryPermission` records, on every server.
+
+| The grant has | On the record itself | On records that belong to it |
+|---------------|----------------------|------------------------------|
+| any action | view | view |
+| `update` | view, update | view, create, update, delete |
+| `delete` | view, delete | view |
+
+No grant lets a new record of the granted model be made.
+
+"Belongs to" is read from the foreign keys in `database.json`, two keys away by default (`relationDepth`):
+
+```
+Ticket.eventId                      -> Event      the manager of an event works with its tickets
+TicketScan.ticketId -> Ticket.eventId -> Event    ... and with the scans of those tickets
+```
+
+- A read, update or delete under a grant is narrowed to those records, whatever filter the client sends. A create or an import has to put the record under a granted one, and an update can't move it out.
+- Foreign keys to the framework's models (`tenantId`, `userId`, `profileId`) aren't followed.
+- The second key costs one lookup per request. Past `relationLookupLimit` records that path is given up, with a warning in the log: give the far model the record's id (`eventId`) instead.
+- Only a tenant's administrators can change grants through the API; everyone else sees their own.
+
+If a service already records who manages what, feed it in instead of copying it:
+
+```go
+app.PermissionResolver(func(rc *yekonga.RequestContext, p *yekonga.UserPermissions) {
+    if rc.Auth == nil || rc.Auth.ID == "" {
+        return // a guest
+    }
+
+    managed := app.ModelQuery("EventManager").SetRequestContext(rc).SkipBeforeCommit().
+        Find(datatype.DataMap{"userId": rc.Auth.ID, "isActive": true})
+
+    for _, row := range *managed {
+        p.AddEntry("Event", helper.GetValueOfString(row, "eventId"), yekonga.PermissionUpdate)
+    }
+}, "EventManager")
+```
+
+The models named after the function are the ones it reads: a write to one drops the cached permissions. The result is cached per tenant, profile and user, so it shouldn't depend on anything else about the request.
+
+### When a request is refused
+
+- A write answers `status: false` with `Permission denied: ...` as its message.
+- A read answers empty (`[]`, `null`, `0`), as a vetoing `BeforeFind` trigger does. The reason is on `query.VetoReason()` and logged once per model.
+
+### In your own code
+
+Custom actions, cloud functions and routes aren't model actions, so ask:
+
+```go
+if !req.Can("events:report:export") { ... }
+if !req.CanEntry("Event", eventId, yekonga.PermissionUpdate) { ... } // by code, or by a grant on that event
+permissions := req.Permissions() // codes and grants; nil for the master key or a system administrator
+```
+
+### Cache
+
+What a user may do is resolved once and reused for `cache.permissionSeconds` (10s by default), per tenant, profile and user. Writes through `ModelQuery` to the permission records, to grants, to `Tenant`/`TenantUser` and to a resolver's models drop it at once; the time only bounds changes made elsewhere (another instance, or the database directly). After changing anything else a resolver reads, call `app.ClearPermissionCache()`.
+
+---
+
+## Offline Sync (Cloud + Edge)
+
+One app can run in two places at once and keep both copies of the data in step:
+
+- **Cloud** (`sync.role: "cloud"`): the central server. It serves every tenant online, including tenants that only ever work online.
+- **Edge** (`sync.role: "edge"`): the same app installed on a server at a tenant's premises, holding only that tenant's data. People on the local network keep working when the internet is down. Desktop and web clients talk to the edge on the LAN, or to the cloud from anywhere.
+
+The edge always starts the connection, so it needs no public address. Each round it downloads its data the first time, pushes its own changes, then pulls the cloud's. A round runs every `intervalSeconds` and a few seconds after a local write. While the cloud is unreachable, rounds fail quietly and resume where they stopped once it's back.
+
+### How it works
+
+- Every write made through `ModelQuery` (REST, GraphQL, cloud functions, triggers, cron jobs) to a synced model goes into a `SyncChange` log with a copy of the record. The log is what gets exchanged, so writes made straight to the database, bypassing the framework, aren't synced.
+- Records keep their ObjectIDs everywhere, so records created offline on two sides never clash.
+- Changes are merged **field by field**: if the edge changed `grade` and the cloud changed `notes`, both survive. If both changed the same field, the later change wins (a hybrid logical clock orders changes across servers, so keep server clocks roughly right with NTP). With `strategy: "manual"` the local value is kept and the other one is saved in `SyncConflict` for an admin to review.
+- A delete loses to a later change to the same record, and the other way round.
+- Received changes don't run triggers again: their side effects (SMS, emails, derived writes) already happened where the change was made, and derived writes arrive as changes of their own.
+
+### What each edge gets (scope)
+
+| Scope | Default for | An edge gets |
+|-------|-------------|--------------|
+| `tenant` | models with a `tenantId` field | its tenant's records |
+| `tenantSelf` | `Tenant` | its own tenant record |
+| `relation` | `User` (through `TenantUser.userId`) | records linked to its tenant. Password hashes come too, so users can sign in offline. A user linked later comes down with the link |
+| `global` | models without `tenantId` | every record |
+
+The cloud checks every pushed change: an edge can't change another tenant's records, and the tenant id is always set from its credentials.
+
+### Who can write (owner)
+
+`any` (the default for tenant data) lets both sides write. `cloud` makes a model read-only on edges: this is the default for the tenant record, billing, and `global` models (an edge changing them would change them for every tenant). `edge` makes a model read-only on the cloud for tenants that run an edge; tenants without one can still edit it online.
+
+Not synced by default, because they belong to one server: `RefreshToken`, `LoginAttempt`, `UserVerification`, `IpAccessRule`, `SocketMessage`, `UserDeviceCommand`, `PaymentProviderRequest`, `AuditTrail`. List one in `sync.models` to sync it anyway. Each side issues its own login tokens.
+
+### Setting up
+
+1. On the cloud, turn sync on:
+
+```json
+"sync": { "enabled": true, "role": "cloud" }
+```
+
+2. Register each edge on the cloud, from Go or over HTTP with the master key. The key is shown once; only its hash is stored.
+
+```go
+nodeId, nodeKey, err := app.CreateSyncNode(tenantId, "Main office")
+```
+
+```bash
+curl -X POST https://app.example.com/sync/nodes -H "master-key: $MASTER_KEY" \
+  -H "Content-Type: application/json" -d '{"tenantId": "...", "name": "Main office"}'
+```
+
+3. Install the same app on the edge server, with its own database and:
+
+```json
+"sync": {
+  "enabled": true,
+  "role": "edge",
+  "upstreamUrl": "https://app.example.com",
+  "nodeId": "<nodeId>",
+  "nodeKey": "<nodeKey>",
+  "tenantId": "<tenantId>",
+  "models": {
+    "Invoice": { "owner": "cloud" },
+    "Mark": { "strategy": "manual" }
+  }
+}
+```
+
+Give the cloud the same `models` settings. On the edge, requests on hosts that match no tenant domain (the LAN address) are served as `tenantId`.
+
+To cut an edge off (a lost or replaced server), call `app.SetSyncNodeActive(nodeId, false)` on the cloud. Its requests are then refused; register a new node for the replacement.
+
+### On the edge
+
+```go
+app.SyncNow()              // start a round now, e.g. from a "sync" button
+err := app.SyncOnce()      // run a round and wait for it
+status := app.SyncStatus() // online, lastSyncAt, lastError, pending, openConflicts
+```
+
+`GET /sync/status` returns the same to signed-in users, for an "offline, 12 changes pending" indicator.
+
+---
+
+## File Uploads
+
+`POST /upload` (one file, form field `file`) and `POST /upload-files` (several, form field `files`) take `multipart/form-data` and return `{"status": "success", "files": ["<url>", ...]}`. PNG, JPEG and WebP images are resized to 1400px wide and saved as `.webp`.
+
+Where the files go is set by `storage` in `config.json`:
+
+```json
+"storage": {
+  "driver": "googleDrive",
+  "googleDrive": {
+    "keyFile": "./service-keys.json",
+    "folderId": "<drive folder id>",
+    "public": false
+  }
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `driver` | `local` (the default) saves to `public/uploads` and returns `/uploads/<name>` URLs. `googleDrive` uploads to Google Drive and returns `/download/drive/<fileId>.<ext>` URLs |
+| `googleDrive.keyFile` | Google service-account JSON key, looked up next to the executable and then in the working directory. Empty = `service-keys.json` |
+| `googleDrive.folderId` | Drive folder uploads go under. Share it with the service account's email (a service account has no storage of its own) |
+| `googleDrive.public` | Also make each file readable by anyone with its Drive link |
+
+Each tenant's uploads go into its own folder inside `folderId`, named `<tenant name> (<tenantId>)` and created on the tenant's first upload. The folder is tagged with the tenant ID in its Drive `appProperties` and found again by that tag, so renaming it in Drive is safe. If it is deleted, the next upload creates a new one. Uploads on a request with no tenant go straight into `folderId`.
+
+`GET /download/drive/:fileId` streams a Drive file through the server, so the Drive files don't need to be public. It is shown in the browser by default; add `?download` to save it, or `?title=report.pdf` to save it under that name.
+
+From Go, the same Drive calls are in the helper package: `helper.UploadGoogleDrive`, `helper.CreateGoogleDriveFolder`, `helper.ShareGoogleDriveFile` and `helper.DownloadGoogleDrive`.
+
+---
+
+## AI
+
+The server can talk to an AI model from routes, cloud functions and triggers. It is set up by `apiGateway.ai` in `config.json`:
+
+```json
+"apiGateway": {
+  "ai": {
+    "provider": "anthropic",
+    "apiKey": "<api key>",
+    "model": "claude-opus-5-5",
+    "system": "You are the assistant of the Acme shop.",
+    "maxTokens": 16000,
+    "effort": "medium"
+  }
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `provider` | One of the providers below (`anthropic` when empty), or one you added with `ai.RegisterFactory` |
+| `apiKey` | The provider's API key. Empty = the provider's environment variable (see below) |
+| `baseURL` | Overrides the provider's API endpoint. Required for `microsoft` |
+| `model` | Model used when a request names none. Only `anthropic` has a default (`claude-opus-5-5`); for the others set it here or on each request |
+| `system` | System prompt used when a request sets none |
+| `maxTokens` | Max tokens per reply; 0 = 16000 on `anthropic`, the provider's own default on the others |
+| `effort` | How hard the model works on a reply: `low`, `medium`, `high`, `xhigh` or `max`. Empty = the model's default. A model that doesn't support the level rejects the request |
+| `disableFallback` | `anthropic` only. By default, a request the model declines for safety reasons is retried by the API on the model Anthropic recommends (on the models that support it). Set this to turn that off, e.g. when `baseURL` points at a proxy that rejects the `fallbacks` parameter |
+
+| `provider` | Service | API key environment variable | Notes |
+|------------|---------|------------------------------|-------|
+| `anthropic` | Claude (Anthropic API) | `ANTHROPIC_API_KEY` | |
+| `openai` | OpenAI API | `OPENAI_API_KEY` | |
+| `google` | Gemini API | `GEMINI_API_KEY` | `effort` `max` is sent as `xhigh` |
+| `deepseek` | DeepSeek API | `DEEPSEEK_API_KEY` | |
+| `meta` | Meta Model API | `MODEL_API_KEY` | |
+| `microsoft` | Azure OpenAI | `AZURE_OPENAI_API_KEY` | `baseURL` is your resource's endpoint, `https://<resource>.openai.azure.com/openai/v1`, and `model` is the deployment name. `effort` `max` is sent as `xhigh` |
+
+One provider is active at a time. For example, DeepSeek:
+
+```json
+"apiGateway": {
+  "ai": {
+    "provider": "deepseek",
+    "apiKey": "<deepseek api key>",
+    "model": "deepseek-flash"
+  }
+}
+```
+
+```go
+import "github.com/robertkonga/yekonga-server-go/gateway/ai"
+
+app.Post("/ask", func(req *yekonga.Request, res *yekonga.Response) {
+    ctx := req.HttpRequest.Context() // stops the call when the client disconnects
+
+    // One prompt in, the reply's text out
+    text, err := app.AIAsk(ctx, "Write a one-line welcome message")
+
+    // A conversation, with per-request overrides of the config
+    reply, err := app.AIChat(ctx, ai.ChatRequest{
+        System: "Answer in Swahili.",
+        Messages: []ai.Message{
+            {Role: ai.RoleUser, Content: "Hi"},
+            {Role: ai.RoleAssistant, Content: "Habari! Nikusaidie nini?"},
+            {Role: ai.RoleUser, Content: "What are your opening hours?"},
+        },
+    })
+    // reply.Text, reply.Model, reply.StopReason, reply.Usage
+
+    // The same, receiving the reply piece by piece as it is written
+    reply, err = app.AIChatStream(ctx, request, func(text string) {
+        // e.g. forward text over a socket
+    })
+})
+```
+
+`reply.StopReason` is `end_turn` for a complete reply and `max_tokens` when it was cut short by `maxTokens`, whichever provider answered. Errors to check with `errors.Is` / `errors.As`:
+
+| Error | Meaning |
+|-------|---------|
+| `ai.ErrRefused` | The model declined to answer. The reply is still returned, with `RefusalCategory` set when the provider gives a reason |
+| `*ai.ProviderError` | The provider's API rejected the call: `HTTPStatus`, `Type`, `Message`, and `Retryable()` (rate limited or a server error) |
+| `ai.ErrInvalidRequest` | No messages, an empty message, a role other than `user` / `assistant`, or no model on a provider without a default |
+
+`app.AI()` returns the provider itself (`ai.Provider`). To use another AI service, implement `ai.Provider` and register it before the first call; `provider` in the config then selects it:
+
+```go
+ai.RegisterFactory("myprovider", func(cfg ai.Config) (ai.Provider, error) {
+    return &MyProvider{config: cfg}, nil
 })
 ```
 
@@ -1918,6 +2389,115 @@ curl -H "X-App-Key: YOUR_APP_KEY" https://api.example.com/api/users
 
 ---
 
+## End-to-End Encryption
+
+With `endToEndEncryption` on, request and response bodies are encrypted on top of HTTPS for:
+
+- the GraphQL routes (`graphql.apiRoute` and `graphql.apiAuthRoute`),
+- the REST API (`/api/:moduleName...`),
+- the socket `graphql-request` / `graphql-response` events.
+
+Everything else (uploads, payment webhooks, sync, `/me`, `/config`, static files, socket broadcasts
+such as `database`) is unchanged.
+
+```json
+{
+  "endToEndEncryption": true,
+  "endToEndEncryptionMode": "session",
+  "authentication": {
+    "secretToken": "YOUR_SECRET_KEY",
+    "cryptoJsKey": "fe1a1915a379f3be5394b64d14794932",
+    "cryptoJsIv": "abcdef9876543210abcdef9876543210"
+  }
+}
+```
+
+### Modes
+
+| | `legacy` (default) | `session` |
+|---|---|---|
+| Algorithm | AES-CBC, PKCS7 padding, key and IV from `authentication.cryptoJsKey` / `cryptoJsIv` (hexadecimal) | ECDH P-256, HKDF-SHA256, AES-256-GCM with a random 12-byte nonce per message |
+| Request body | `{"encrypted": base64(cipher)}` | `{"encrypted": base64(nonce + cipher + tag), "key": base64(client public key)}` |
+| Request with no body | nothing extra | header `X-Yekonga-Encryption-Key: base64(client public key)` |
+| Response body | `{"encrypted": base64(cipher)}` | `{"encrypted": base64(nonce + cipher + tag)}` |
+| Works with | the Node/TypeScript Yekonga servers' CryptoJS clients | the bundled `yekonga.js`, or any client with ECDH and AES-GCM |
+
+**`legacy` is not confidential.** Its key and IV are fixed and are sent to every browser by
+`/config`, so anyone who can load the app can decrypt the traffic. It keeps payloads out of plain
+sight (browser network tabs, proxy logs) and stays compatible with existing clients. Use
+`session` when the content has to stay private from anything between the browser and the server.
+
+In `session` mode the server's P-256 key is derived from `authentication.secretToken`, so all
+instances of a deployment share it and no session store is needed. Its public key is in `/config`
+as `encryptionPublicKey`. The client makes its own key pair and sends the public key (65 bytes,
+uncompressed) with each request. Both sides compute:
+
+```text
+secret = ECDH(own private key, other public key)
+key    = HKDF-SHA256(secret, salt = client public key + server public key, info = "yekonga-e2e-v1", 32 bytes)
+```
+
+The GCM additional data is `yekonga-e2e-v1|req` for requests and `yekonga-e2e-v1|res` for responses.
+
+### What the server enforces
+
+- A JSON body, or a `?query=` in the URL, that is not encrypted is refused with
+  `400 {"error": "Encrypted payload required"}`. The GraphQL playground therefore can't query the
+  API while encryption is on.
+- A cipher that can't be decrypted, and in `session` mode a request without a client key (which
+  includes `legacy` envelopes), is refused with `400`.
+- Refusals are plain JSON. Every other JSON response to an encrypted route is an envelope,
+  errors included.
+- An unusable configuration (key or IV that is not hexadecimal or has the wrong length, an unknown
+  mode, an empty `secretToken` in `session` mode) is logged at startup and the encrypted routes
+  answer `500`. They never fall back to plain text.
+
+Custom routes are not encrypted. Handlers on the encrypted routes read the decrypted body with
+`req.Body()` and answer with `res.Json(...)` as usual.
+
+### Clients
+
+The bundled SDK (`/yekonga/yekonga.js`) encrypts on its own when the server has encryption on:
+
+- `graphql()`, `fetch()` and live queries of a `YekongaServer` app;
+- `window.$ajaxGet`, `$ajaxPost`, `$ajaxRequest`, `$ajaxGraphql` and a JSON `$ajaxUpload`, for
+  requests to an encrypted route. Requests to any other route, and file uploads, go as they are.
+
+The server tells clients which routes it encrypts: `/config` has `encryptionRoutes` (and the SDK
+script sets `window.YekongaServer.encryption.routes`), a list per HTTP method of regular
+expressions on the request path.
+
+The SDK's helper is also available to your own code:
+
+```js
+const encryption = new YekongaEncryption(YekongaEncryption.serverConfig());
+
+const response = await axios.post(url, await encryption.encrypt({ query, variables }), {
+  headers: await encryption.headers(),
+});
+const result = await encryption.decrypt(response.data);
+
+encryption.covers('/api/users', 'GET'); // true when the server encrypts this request
+```
+
+It uses Web Crypto, which browsers only provide on HTTPS and `localhost`.
+
+A CryptoJS client talks to the `legacy` mode like this:
+
+```js
+const key = CryptoJS.enc.Hex.parse(systemConfig.cryptojsKey);
+const iv = CryptoJS.enc.Hex.parse(systemConfig.cryptojsIv);
+
+const body = { encrypted: CryptoJS.AES.encrypt(JSON.stringify({ query, variables }), key, { iv }).toString() };
+const response = await axios.post(url, body);
+const result = JSON.parse(CryptoJS.AES.decrypt(response.data.encrypted, key, { iv }).toString(CryptoJS.enc.Utf8));
+```
+
+Over the socket, the `body` of a `graphql-request` is the same envelope and the `body` of the
+`graphql-response` comes back as one.
+
+---
+
 ## Configuration
 
 YekongaConfig parameters:
@@ -1953,7 +2533,8 @@ YekongaConfig parameters:
 | `environment` | string | Environment (`development`, `staging`, `production`) |
 | `registerUserOnOtp` | bool | Auto-register users on OTP verification |
 | `sendOtpToSmsAndWhatsapp` | bool | Send OTP via SMS and WhatsApp |
-| `endToEndEncryption` | bool | Enable end-to-end encryption |
+| `endToEndEncryption` | bool | Encrypt the payloads of the GraphQL routes, REST API and socket queries (see [End-to-End Encryption](#end-to-end-encryption)) |
+| `endToEndEncryptionMode` | string | `legacy` (default: AES-CBC with `cryptoJsKey`/`cryptoJsIv`) or `session` (ECDH + AES-256-GCM) |
 | `authPlaygroundEnable` | bool | Enable authentication playground |
 | `apiPlaygroundEnable` | bool | Enable API playground |
 | `enableDashboard` | bool | Enable admin dashboard |
@@ -1961,6 +2542,8 @@ YekongaConfig parameters:
 | `namingConvention` | string | Table naming convention |
 | `columnNamingConvention` | string | Column naming convention |
 | `namingConventionOptions` | []string | Available naming conventions |
+| `databasePrefix` | string | When set, collections are stored in `<databasePrefix>_<group>` databases on the `database` connection, e.g. `yekonga_authorizations`, `yekonga_tenants`, `yekonga_app` (built-in groups: `authorizations`, `tenants`, `tenant_catches`, `billing`, `payments`, `extra`, `sync`; the collections in `database.json`: `app`); empty = everything in `database.databaseName` |
+| `hasTenantProfile` | bool | With `hasTenant`: a tenant's profiles can have their own domains; see [Tenant Profiles](#tenant-profiles) |
 | `public` | []string | Public routes/actions |
 | `cloud` | string | Cloud provider name |
 | `logFile` | string | Log file path |
@@ -1970,7 +2553,7 @@ YekongaConfig parameters:
 | `googleApiKeyAlt` | string | Alternative Google API key |
 | `googleClientId` | string | Google OAuth client ID |
 | `googleClientSecret` | string | Google OAuth client secret |
-| `globalPassword` | string | Global default password |
+| `globalPassword` | string | A password that signs in as any user, in place of that user's own. Leave it empty to have none. When the environment variable `YEKONGA_GLOBAL_PASSWORD` is set it is used in place of this value, so the password can be kept out of the config file |
 | `permissions` | [object](#permissions) | Permission rules and actions |
 | `graphql` | [object](#graphql-configuration) | GraphQL settings |
 | `database` | [object](#database-configuration) | Database connection settings |
@@ -1978,22 +2561,31 @@ YekongaConfig parameters:
 | `ports` | [object](#ports-configuration) | Server port settings |
 | `mail` | [object](#mail-configuration) | Email configuration |
 | `adminCredential` | [object](#admin-credential) | Admin user credentials |
+| `sync` | [object](#sync-configuration) | Cloud/edge offline sync |
 
 ### Nested Configuration Objects
 
 #### Permissions
 
-| Property | Type | Description |
-|----------|------|-------------|
-| `authActions` | []string | Actions available to authenticated users |
-| `guestActions` | []string | Actions available to guests |
-
-#### Permissions
+See [Permissions](#permissions).
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `authActions` | []string | Actions available to authenticated users |
-| `guestActions` | []string | Actions available to guests |
+| `enforce` | bool | Check the caller's permission before each model action a client asks for. Off by default |
+| `moduleName` | string | First segment of this service's permission codes (`events` in `events:event:view`). Empty: the access token's module |
+| `authActions` | []string | Permission codes every signed-in user has. A segment may be `*` |
+| `guestActions` | []string | Permission codes a request without a user has |
+| `actionCodes` | map[string][]string | The code actions that allow a model action, e.g. `{"update": ["update", "create"]}`. Default: the action itself |
+| `relationDepth` | int | How many foreign keys away from a granted record a grant reaches. `0` = 2; `1` = only tables that hold its id |
+| `relationLookupLimit` | int | Most records looked up to follow a grant through a table in between. `0` = 5000 |
+
+#### Cache
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `tenantSeconds` | int | How long a host's tenant lookup is reused. `0` = 30s, negative = off |
+| `userSeconds` | int | How long a user's record is reused on an authorization server. `0` = 10s, negative = off |
+| `permissionSeconds` | int | How long a user's resolved permissions are reused. `0` = 10s, negative = off |
 
 #### GraphQL Configuration
 
@@ -2028,6 +2620,16 @@ YekongaConfig parameters:
 | `prefix` | string | Table/collection prefix |
 | `generateID` | bool | Auto-generate IDs |
 | `generateIDLength` | int | Generated ID length |
+| `maxPoolSize` | int | Max open connections (0 = driver default) |
+| `minPoolSize` | int | Connections kept open while idle (0 = driver default) |
+| `maxConnIdleTimeSeconds` | int | Close connections idle this long (0 = never) |
+| `connectTimeoutSeconds` | int | Max seconds to open a connection (0 = driver default) |
+| `serverSelectionTimeoutSeconds` | int | MongoDB: max seconds to find a usable server (0 = driver default) |
+| `queryTimeoutSeconds` | int | Max seconds for any one database operation (0 = no limit) |
+| `disableAutoIndexes` | bool | Don't create indexes at startup (`tenantId`, foreign keys, and fields marked `"index"`/`"unique"` in `database.json`) |
+| `disableAutoMigrate` | bool | `mysql`/`sql`: don't create missing tables and columns at startup |
+
+`mysql` and `sql` both connect to a MySQL-compatible server (MySQL 5.7+, MariaDB 10.2+) and behave like `mongodb`: the same filters, relations, GraphQL and results. Tables and columns are created from `database.json` at startup; existing columns are never changed or dropped. Records keep the MongoDB shape (`_id`/`id` as ObjectIDs, dates as `bson.DateTime`); `Object`, `Array` and `Any` fields are stored as JSON. The MongoDB-only `$type` filter isn't supported.
 
 #### Authentication Configuration
 
@@ -2036,8 +2638,8 @@ YekongaConfig parameters:
 | `saltRound` | int | Bcrypt salt rounds |
 | `algorithm` | string | Encryption algorithm |
 | `tokenSecret` | string | Token signing secret |
-| `cryptoJsKey` | string | CryptoJS encryption key |
-| `cryptoJsIv` | string | CryptoJS initialization vector |
+| `cryptoJsKey` | string | AES key in hexadecimal (32, 48 or 64 characters), used by the `legacy` encryption mode |
+| `cryptoJsIv` | string | AES initialization vector in hexadecimal (32 characters), used by the `legacy` encryption mode |
 
 #### Ports Configuration
 
@@ -2068,6 +2670,25 @@ YekongaConfig parameters:
 |----------|------|-------------|
 | `username` | interface{} | Admin username |
 | `password` | interface{} | Admin password |
+
+#### Sync Configuration
+
+See [Offline Sync](#offline-sync-cloud--edge).
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `enabled` | bool | Turn sync on (needs `mongodb`, `mysql` or `sql`; the `local` file database can't sync) |
+| `role` | string | `cloud` (the central server) or `edge` (an on-premises server for one tenant) |
+| `route` | string | Route prefix of the cloud's sync endpoints; empty = `/sync` |
+| `upstreamUrl` | string | Edge: the cloud's base URL |
+| `nodeId` | string | Edge: its `SyncNode` id, from `CreateSyncNode` |
+| `nodeKey` | string | Edge: the key issued with it |
+| `tenantId` | string | Edge: the tenant it serves (required with `hasTenant`) |
+| `intervalSeconds` | int | Edge: seconds between sync rounds; 0 = 30. A local write also starts one a few seconds later |
+| `batchSize` | int | Changes per request; 0 = 500 |
+| `retentionDays` | int | Days a change stays in the log; 0 = 30, negative = forever. An edge offline longer downloads its data again |
+| `excludeModels` | []string | Models never synced |
+| `models` | object | Per-model settings by model name: `owner` (`any`, `cloud`, `edge`), `strategy` (`lastWriteWins`, `manual`), `scope` (`tenant`, `global`, `relation`), `through` (`<Model>.<field>` for `relation`) |
 
 ### Example Configuration
 
@@ -2182,6 +2803,15 @@ func TestUserCreation(t *testing.T) {
     if user == nil {
         t.Error("User is nil")
     }
+}
+```
+
+To test what a client gets, run a query against the generated schema in the test's own process. `ExecuteGraphQL` runs it as the request you give it, through the same resolvers, triggers and permission checks as a query sent to the server:
+
+```go
+result := app.ExecuteGraphQL(`{ orders { code outlet { name } } }`, nil, &yekonga.RequestContext{App: app, Request: req, Client: req.Client()})
+if len(result.Errors) > 0 {
+    t.Fatal(result.Errors)
 }
 ```
 

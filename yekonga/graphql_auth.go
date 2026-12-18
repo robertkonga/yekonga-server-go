@@ -11,7 +11,6 @@ import (
 
 	"github.com/robertkonga/yekonga-server-go/datatype"
 	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/console"
 	"github.com/robertkonga/yekonga-server-go/plugins/graphql"
 )
 
@@ -130,7 +129,7 @@ func _otp(g *GraphqlAutoBuild) *graphql.Field {
 						}
 					}
 				} else if !tenantConfig.PublicCanRegister {
-					return nil, errors.New("User does not exist at all")
+					return nil, errors.New("User is not authorized")
 				}
 			} else {
 				triggerResult, _ := g.yekonga.authTriggerCallback(BeforeOtpTriggerAction, req, &QueryContext{
@@ -169,6 +168,9 @@ func _otp(g *GraphqlAutoBuild) *graphql.Field {
 }
 
 func _login(g *GraphqlAutoBuild) *graphql.Field {
+	const userModelName = "User"
+	const userVerificationModelName = "UserVerification"
+
 	// var foreignKey string
 	// var targetKey string
 	// var name string = "User"
@@ -196,6 +198,7 @@ func _login(g *GraphqlAutoBuild) *graphql.Field {
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
 			req, _ := p.Context.Value(RequestContextKey).(*RequestContext)
 			var input = helper.ToDataMap(g.getInputData(p.Args))
+			var tenantId = req.Request.TenantId()
 			var user datatype.DataMap
 			var username = helper.GetValueOfString(input, "username")
 			var usernameType = helper.GetValueOfString(input, "usernameType")
@@ -214,8 +217,12 @@ func _login(g *GraphqlAutoBuild) *graphql.Field {
 				username = helper.PhoneFormat(username)
 			}
 			if helper.IsNotEmpty(username) {
-				// user = g.yekonga.GetUser(username, false)
-				u := g.yekonga.OTPVerification(username, password, usernameType, true, req.Request)
+				u := g.yekonga.ModelQuery(userModelName).SkipTenant().SkipBeforeCommit().SetRequest(req.Request, &Response{}).Where("username", username).FindOne(nil)
+
+				if helper.IsEmpty(u) {
+					u = g.yekonga.ModelQuery(userVerificationModelName).SkipTenant().SkipBeforeCommit().SetRequest(req.Request, &Response{}).Where("tenantId", tenantId).Where("username", username).FindOne(nil)
+				}
+
 				if helper.IsNotEmpty(u) {
 					user = *u
 				}
@@ -250,7 +257,6 @@ func _login(g *GraphqlAutoBuild) *graphql.Field {
 
 					attemptData.UserID = userId
 					attemptData.ProfileID = helper.GetValueOfString(user, "profileId")
-					// console.Info(user)
 
 					g.yekonga.RecordLoginAttempt("success", p.Context, attemptData)
 					g.yekonga.authTriggerCallback(AfterLoginTriggerAction, req, &QueryContext{
@@ -262,8 +268,8 @@ func _login(g *GraphqlAutoBuild) *graphql.Field {
 						accessToken := helper.GetValueOfString(user, "token")
 						profileId := helper.GetValueOfString(user, "profileId")
 						tenantId := helper.GetValueOfString(user, "tenantId")
-						adminId := helper.GetValueOfString(user, "adminId")
-						permissions := g.yekonga.GetUserPermission(tenantId, userId, moduleName)
+						adminId := loginAdminId(user, userId)
+						// permissions := g.yekonga.GetUserPermission(tenantId, userId, moduleName)
 						accessTokenExpireTime := req.App.Config.AccessTokenExpireTime
 						if accessTokenExpireTime <= 0 {
 							accessTokenExpireTime = 15 // default 15 minutes
@@ -282,17 +288,17 @@ func _login(g *GraphqlAutoBuild) *graphql.Field {
 							Whatsapp:     helper.GetValueOfString(user, "whatsapp"),
 							ModuleName:   moduleName,
 							Roles:        make([]string, 0), // ["admin", "finance"],
-							Permissions:  permissions,       // ["payroll.read", "asset.write"],
+							Permissions:  make([]string, 0), // ["payroll.read", "asset.write"],
 							ExpiresAt:    helper.GetTimestamp(nil).Add(time.Minute * accessTokenExpireTime),
 						}
 
-						// console.Info("refreshTokenData", refreshTokenData)
 						refreshToken := g.yekonga.getRefreshToken(*req.Client, refreshTokenData, rememberMe)
 
 						if helper.IsEmpty(cookieEnabled) {
 							user[helper.ToVariable(string(AccessTokenKey))] = accessToken
 							user[helper.ToVariable(string(RefreshTokenKey))] = refreshToken
 						} else {
+							user[helper.ToVariable(string(TokenKey))] = "Cookie is set"
 							user[helper.ToVariable(string(AccessTokenKey))] = "Cookie is set"
 							user[helper.ToVariable(string(RefreshTokenKey))] = "Cookie is set"
 						}
@@ -310,6 +316,14 @@ func _login(g *GraphqlAutoBuild) *graphql.Field {
 
 					return nil, e
 				}
+
+				g.yekonga.RecordLoginAttempt("fail", p.Context, AttemptData{
+					Username:     username,
+					UsernameType: usernameType,
+					LoginType:    loginType,
+				})
+
+				return nil, errors.New("Wrong credential")
 			}
 
 			g.yekonga.RecordLoginAttempt("fail", p.Context, AttemptData{
@@ -318,7 +332,7 @@ func _login(g *GraphqlAutoBuild) *graphql.Field {
 				LoginType:    loginType,
 			})
 
-			return nil, errors.New("Wrong credential")
+			return nil, errors.New("User does not exists")
 		},
 	}
 }
@@ -412,8 +426,8 @@ func _verifyOtp(g *GraphqlAutoBuild) *graphql.Field {
 						accessToken := helper.GetValueOfString(user, "token")
 						profileId := helper.GetValueOfString(user, "profileId")
 						tenantId := helper.GetValueOfString(user, "tenantId")
-						adminId := helper.GetValueOfString(user, "adminId")
-						permissions := g.yekonga.GetUserPermission(tenantId, userId, moduleName)
+						adminId := loginAdminId(user, userId)
+						permissions := g.yekonga.GetUserPermissionFor(tenantId, profileId, userId, moduleName)
 						accessTokenExpireTime := req.App.Config.AccessTokenExpireTime
 						if accessTokenExpireTime <= 0 {
 							accessTokenExpireTime = 15 // default 15 minutes
@@ -431,8 +445,8 @@ func _verifyOtp(g *GraphqlAutoBuild) *graphql.Field {
 							Email:        helper.GetValueOfString(user, "email"),
 							Whatsapp:     helper.GetValueOfString(user, "whatsapp"),
 							ModuleName:   moduleName,
-							Roles:        make([]string, 0), // ["admin", "finance"],
-							Permissions:  permissions,       // ["payroll.read", "asset.write"],
+							Roles:        make([]string, 0),             // ["admin", "finance"],
+							Permissions:  tokenPermissions(permissions), // ["payroll.read", "asset.write"],
 							ExpiresAt:    helper.GetTimestamp(nil).Add(time.Minute * accessTokenExpireTime),
 						}
 
@@ -910,18 +924,32 @@ func _profile(g *GraphqlAutoBuild) *graphql.Field {
 	}
 }
 
-// switchAccount ( profileId: String, userId: String, token: String ): Profile,
+// switchAccount ( profileId: String!, moduleName: String, token: String ): Profile,
+//
+// Moves the signed-in user's session to another of their profiles (the ones
+// profile { profiles } lists) and returns what login does: new tokens, in the
+// auth cookies or in the result. token is the refresh token to retire, for a
+// client that keeps its tokens itself. See YekongaData.SwitchProfile.
 func _switchAccount(g *GraphqlAutoBuild) *graphql.Field {
-	var foreignKey string
-	var targetKey string
-	var name string = "User"
+	var targetType *graphql.Object
+
+	if g.yekonga.Config.SecureAuthentication {
+		targetType = CredentialTokenType
+	} else {
+		targetType = UserProfileType
+	}
 
 	return &graphql.Field{
-		Type: UserProfileType,
+		Type: targetType,
 		Args: graphql.FieldConfigArgument{
 			"profileId": &graphql.ArgumentConfig{
 				Type: graphql.String,
 			},
+			"moduleName": &graphql.ArgumentConfig{
+				Type: graphql.String,
+			},
+			// Kept for older clients; only the signed-in user's own id is
+			// accepted.
 			"userId": &graphql.ArgumentConfig{
 				Type: graphql.String,
 			},
@@ -930,21 +958,40 @@ func _switchAccount(g *GraphqlAutoBuild) *graphql.Field {
 			},
 		},
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
-			var data = helper.ToDataMap(g.getInputData(p.Args))
-			var profileId = g.getParamValue(p.Args, "profileId")
-			var userId = g.getParamValue(p.Args, "userId")
-			var token = g.getParamValue(p.Args, "token")
+			ctx, _ := p.Context.Value(RequestContextKey).(*RequestContext)
+			if ctx == nil || helper.IsEmpty(ctx.Auth) {
+				return nil, errors.New("Not authorized")
+			}
 
-			console.Success("_switchAccount.token", token)
-			var model = g.yekonga.ModelQuery(name)
+			profileId := helper.GetValueOfString(p.Args, "profileId")
+			moduleName := helper.GetValueOfString(p.Args, "moduleName")
+			userId := helper.GetValueOfString(p.Args, "userId")
+			refreshToken := helper.GetValueOfString(p.Args, "token")
 
-			g.setModelParams(model, &p, foreignKey, targetKey, false)
-			model.Where("profileId", profileId)
-			model.Where("userId", userId)
+			if userId != "" && userId != ctx.Auth.ID {
+				return nil, errors.New("You can only switch between your own profiles")
+			}
 
-			user := model.FindOne(data)
+			user, err := g.yekonga.SwitchProfile(ctx, profileId, moduleName, refreshToken)
+			if err != nil {
+				return nil, err
+			}
 
-			return user, nil
+			return *user, nil
 		},
 	}
+}
+
+// loginAdminId is the adminId a sign-in's refresh token keeps. The login data
+// says whether the user is a system administrator with isAdmin (and role
+// "admin"), not with an adminId; without this every token refreshed from the
+// sign-in lost the administrator's adminId that the first one had.
+func loginAdminId(user datatype.DataMap, userId string) string {
+	if adminId := helper.GetValueOfString(user, "adminId"); adminId != "" {
+		return adminId
+	}
+	if helper.GetValueOfBoolean(user, "isAdmin") || helper.GetValueOfString(user, "role") == "admin" {
+		return userId
+	}
+	return ""
 }

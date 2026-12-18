@@ -39,6 +39,27 @@ type QueryContext struct {
 	Route      string
 }
 
+// AndFilter returns the where a before-find or before-delete trigger hands
+// back to add condition to the query without replacing what the caller asked
+// for. A map a trigger returns is merged into the query's where key by key,
+// so returning {"id": own} replaces a caller's {"id": other} and the caller
+// gets the trigger's record in place of the one it asked for. Returning
+// qc.AndFilter(datatype.DataMap{"id": own}) keeps both: a record is found only
+// when it matches the two.
+//
+// The local file store has no AND; there a trigger returns the condition itself.
+func (qc *QueryContext) AndFilter(condition datatype.DataMap) datatype.DataMap {
+	clauses := []datatype.DataMap{}
+
+	if qc != nil && qc.Filters != nil {
+		if existing, ok := (*qc.Filters)["AND"]; ok && helper.IsArray(existing) {
+			clauses = append(clauses, helper.ToDataMapList(existing)...)
+		}
+	}
+
+	return datatype.DataMap{"AND": append(clauses, condition)}
+}
+
 type DataModelQuery struct {
 	Model          *DataModel
 	RequestContext *RequestContext
@@ -56,6 +77,15 @@ type DataModelQuery struct {
 	groupByRaw       map[string]interface{}
 	skipBeforeCommit bool
 	skipTenant       bool
+	skipProfile      bool // see SkipProfile
+	// authorize: check the request's user's permissions before this query
+	// runs (see permit). Set on a client's own queries, and by Authorize.
+	authorize bool
+	// permitScope is what permit left to narrow the query to, once the
+	// before-triggers have run (see applyPermitScope).
+	permitScope []datatype.DataMap
+	// Why a trigger refused the last write, for the client (see VetoReason).
+	vetoReason error
 }
 
 func NewDataModelQuery(model *DataModel) DataModelQuery {
@@ -109,7 +139,7 @@ func (m *DataModelQuery) Where(name string, value interface{}) *DataModelQuery {
 		m.where = make(datatype.DataMap)
 	}
 
-	if helper.Contains(m.Model.IDKeys, name) || name == "id" || name == "_id" {
+	if m.Model.fieldKindSets().id[name] || name == "id" || name == "_id" {
 		if name == "id" || name == "_id" {
 			name = "_id"
 		}
@@ -166,6 +196,9 @@ func (m *DataModelQuery) Where(name string, value interface{}) *DataModelQuery {
 						}
 
 						vp[ki] = vpi
+					} else if _, isBool := vi.(bool); isBool {
+						// e.g. {"exists": false}: an operator flag, not an ID.
+						vp[ki] = vi
 					} else {
 						switch vi {
 						case string(NULLValue):
@@ -310,6 +343,10 @@ func (m *DataModelQuery) Skip(value int) *DataModelQuery {
 }
 
 func (m *DataModelQuery) Create(data datatype.DataMap) interface{} {
+	if err := m.syncWriteAllowed(); err != nil {
+		return err
+	}
+
 	if !m.skipTenant {
 		if m.Model.HasTenant && m.RequestContext != nil && (m.Model.App.Config.HasTenant || m.Model.App.Config.HasTenantCatch) {
 			tenantId := m.getTenantId()
@@ -320,20 +357,21 @@ func (m *DataModelQuery) Create(data datatype.DataMap) interface{} {
 		}
 	}
 
-	if !m.skipBeforeCommit {
-		triggerBefore := m.runTriggerAction(BeforeCreateTriggerAllAction, data)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			data = helper.ToDataMap(triggerBefore)
-		}
+	m.stampProfileId(data)
 
-		triggerBefore = m.runTriggerAction(BeforeCreateTriggerAction, data)
-		if v, ok := triggerBefore.(bool); ok && !v {
+	if err := m.permitCreate(data); err != nil {
+		return err
+	}
+
+	if !m.skipBeforeCommit {
+		var ok bool
+		if data, ok = m.runInputTriggers(BeforeCreateTriggerAllAction, BeforeCreateTriggerAction, data); !ok {
 			return nil
-		} else if helper.IsMap(triggerBefore) {
-			data = helper.ToDataMap(triggerBefore)
 		}
+	}
+
+	if err := m.hostWriteAllowed(data, CreateInputAction, false); err != nil {
+		return err
 	}
 
 	result, err := m.collection().create(*(m.formatInputData(data, CreateInputAction)))
@@ -342,98 +380,138 @@ func (m *DataModelQuery) Create(data datatype.DataMap) interface{} {
 		return err
 	}
 
-	triggerAfter := m.runTriggerAction(AfterCreateTriggerAllAction, result)
-	if helper.IsMap(triggerAfter) {
-		v := helper.ToDataMap(triggerAfter)
-		result = &v
+	if result != nil {
+		m.recordSyncChanges(syncActionCreate, []datatype.DataMap{*result}, nil)
 	}
 
-	triggerAfter = m.runTriggerAction(AfterCreateTriggerAction, result)
-	if helper.IsMap(triggerAfter) {
-		v := helper.ToDataMap(triggerAfter)
-		result = &v
+	result = m.runRecordTriggers(AfterCreateTriggerAllAction, AfterCreateTriggerAction, result)
+
+	if result != nil {
+		m.recordAuditChange("create", m.auditDocumentId(*result), nil, *result)
 	}
 
-	m.Model.App.socketServer.Of("/").Emit("database", datatype.DataMap{
-		"action": "create",
-		"model":  m.Model.Name,
-	}, nil)
+	m.Model.App.invalidateCaches(m.Model.Name)
+
+	m.emitDatabaseEvent("create")
 
 	return result
 }
 
 func (m *DataModelQuery) Update(data datatype.DataMap, where interface{}) interface{} {
+	if err := m.syncWriteAllowed(); err != nil {
+		return err
+	}
+
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
+
+	if err := m.permit(PermissionUpdate, data); err != nil {
+		return err
+	}
 
 	if !m.skipBeforeCommit {
-		triggerBefore := m.runTriggerAction(BeforeUpdateTriggerAllAction, data)
-		if v, ok := triggerBefore.(bool); ok && !v {
+		var ok bool
+		if data, ok = m.runInputTriggers(BeforeUpdateTriggerAllAction, BeforeUpdateTriggerAction, data); !ok {
 			return nil
-		} else if helper.IsMap(triggerBefore) {
-			data = helper.ToDataMap(triggerBefore)
-		}
-
-		triggerBefore = m.runTriggerAction(BeforeUpdateTriggerAction, data)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			data = helper.ToDataMap(triggerBefore)
 		}
 	}
 
-	result, err := m.collection().update(*(m.formatInputData(data, UpdateInputAction)))
+	m.applyPermitScope()
+	m.keepProfileId(data)
+
+	if err := m.hostWriteAllowed(data, UpdateInputAction, false); err != nil {
+		return err
+	}
+
+	var auditOldValue *datatype.DataMap
+	var result *datatype.DataMap
+	var err error
+
+	formatted := *(m.formatInputData(data, UpdateInputAction))
+	// console.Error("formatted", formatted)
+
+	if withPrevious, ok := m.collection().(interface {
+		updateWithPrevious(datatype.DataMap) (*datatype.DataMap, *datatype.DataMap, error)
+	}); ok && m.auditEnabled() {
+		// One round trip that also returns the record as it was.
+		auditOldValue, result, err = withPrevious.updateWithPrevious(formatted)
+	} else {
+		if m.auditEnabled() {
+			auditOldValue = m.collection().findOne()
+		}
+
+		result, err = m.collection().update(formatted)
+	}
 
 	if err != nil {
 		console.Log(err.Error())
 		return err
 	}
 
-	triggerAfter := m.runTriggerAction(AfterUpdateTriggerAllAction, result)
-	if helper.IsMap(triggerAfter) {
-		v := helper.ToDataMap(triggerAfter)
-		result = &v
+	if result != nil {
+		m.recordSyncChanges(syncActionUpdate, []datatype.DataMap{*result}, syncFields(formatted))
 	}
 
-	triggerAfter = m.runTriggerAction(AfterUpdateTriggerAction, result)
-	if helper.IsMap(triggerAfter) {
-		v := helper.ToDataMap(triggerAfter)
-		result = &v
+	result = m.runRecordTriggers(AfterUpdateTriggerAllAction, AfterUpdateTriggerAction, result)
+
+	if result != nil {
+		var oldValues datatype.DataMap
+		if auditOldValue != nil {
+			oldValues = *auditOldValue
+		}
+		m.recordAuditChange("update", m.auditDocumentId(*result), oldValues, *result)
 	}
 
-	m.Model.App.socketServer.Of("/").Emit("database", datatype.DataMap{
-		"action": "update",
-		"model":  m.Model.Name,
-	}, nil)
+	m.Model.App.invalidateCaches(m.Model.Name)
+
+	m.emitDatabaseEvent("update")
 
 	return result
 }
 
 func (m *DataModelQuery) UpdateMany(data datatype.DataMap, where interface{}) interface{} {
+	if err := m.syncWriteAllowed(); err != nil {
+		return err
+	}
+
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
+
+	if err := m.permit(PermissionUpdate, data); err != nil {
+		return err
+	}
 
 	if !m.skipBeforeCommit {
-		triggerBefore := m.runTriggerAction(BeforeUpdateTriggerAllAction, data)
-		if v, ok := triggerBefore.(bool); ok && !v {
+		var ok bool
+		if data, ok = m.runInputTriggers(BeforeUpdateTriggerAllAction, BeforeUpdateTriggerAction, data); !ok {
 			return nil
-		} else if helper.IsMap(triggerBefore) {
-			data = helper.ToDataMap(triggerBefore)
-		}
-
-		triggerBefore = m.runTriggerAction(BeforeUpdateTriggerAction, data)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			data = helper.ToDataMap(triggerBefore)
 		}
 	}
 
-	result, err := m.collection().updateMany(*(m.formatInputData(data, UpdateInputAction)))
+	m.applyPermitScope()
+	m.keepProfileId(data)
+
+	if err := m.hostWriteAllowed(data, UpdateInputAction, true); err != nil {
+		return err
+	}
+
+	var auditOldValues *[]datatype.DataMap
+	if m.auditEnabled() {
+		auditOldValues = m.collection().find()
+	}
+
+	formatted := *(m.formatInputData(data, UpdateInputAction))
+	result, err := m.collection().updateMany(formatted)
 
 	if err != nil {
 		console.Log(err.Error())
 		return err
+	}
+
+	if result != nil {
+		m.recordSyncChanges(syncActionUpdate, *result, syncFields(formatted))
 	}
 
 	triggerAfter := m.runTriggerAction(AfterUpdateTriggerAllAction, result)
@@ -448,15 +526,32 @@ func (m *DataModelQuery) UpdateMany(data datatype.DataMap, where interface{}) in
 		result = &v
 	}
 
-	m.Model.App.socketServer.Of("/").Emit("database", datatype.DataMap{
-		"action": "update",
-		"model":  m.Model.Name,
-	}, nil)
+	if result != nil {
+		oldValuesById := make(map[string]datatype.DataMap)
+		if auditOldValues != nil {
+			for _, old := range *auditOldValues {
+				oldValuesById[m.auditDocumentId(old)] = old
+			}
+		}
+
+		for _, doc := range *result {
+			id := m.auditDocumentId(doc)
+			m.recordAuditChange("update", id, oldValuesById[id], doc)
+		}
+	}
+
+	m.Model.App.invalidateCaches(m.Model.Name)
+
+	m.emitDatabaseEvent("update")
 
 	return result
 }
 
 func (m *DataModelQuery) Import(data []interface{}, uniqueKeys []string) interface{} {
+	if err := m.syncWriteAllowed(); err != nil {
+		return err
+	}
+
 	if !m.skipTenant {
 		if m.Model.HasTenant && m.RequestContext != nil && (m.Model.App.Config.HasTenant || m.Model.App.Config.HasTenantCatch) {
 			tenantId := m.getTenantId()
@@ -472,6 +567,22 @@ func (m *DataModelQuery) Import(data []interface{}, uniqueKeys []string) interfa
 		}
 	}
 
+	if m.getProfileId() != "" {
+		for i := range data {
+			d := helper.ToDataMap(data[i])
+			m.stampProfileId(d)
+
+			data[i] = d
+		}
+	}
+
+	// Each row is checked below, once it's known whether it makes a record
+	// or changes one; an import its user can do neither with stops here.
+	permit := m.newImportPermit()
+	if err := permit.refusedOutright(); err != nil {
+		return err
+	}
+
 	if !m.skipBeforeCommit {
 		triggerBefore := m.runTriggerAction(BeforeCreateTriggerAllAction, data)
 		if v, ok := triggerBefore.(bool); ok && !v {
@@ -488,7 +599,22 @@ func (m *DataModelQuery) Import(data []interface{}, uniqueKeys []string) interfa
 		}
 	}
 
+	if err := m.importHostsAllowed(data); err != nil {
+		return err
+	}
+
 	uniqueKeys = append(uniqueKeys, "_id")
+
+	// A row only updates a record of the caller's own tenant and profile.
+	// (The lookup below has no request, so it used to match, and then
+	// overwrite, another tenant's record with the same unique key.)
+	scope := datatype.DataMap{}
+	if tenantId := m.getTenantId(); helper.IsNotEmpty(tenantId) {
+		scope[TenantIDKey] = helper.ObjectID(tenantId)
+	}
+	if profileId := m.getProfileId(); profileId != "" {
+		scope[ProfileIDKey] = helper.ObjectID(profileId)
+	}
 
 	message := "FAIL"
 	status := false
@@ -537,18 +663,34 @@ ParentLoop:
 			}
 
 			if isUpdate {
+				for key, val := range scope {
+					whereData[key] = val
+				}
+
 				existsData := m.NewInstance().FindOne(whereData)
 				// console.Log("existsData", existsData)
 
 				if helper.IsNotEmpty(existsData) {
+					if err := permit.allowsUpdate(*existsData, vi); err != nil {
+						return err
+					}
+
 					// Update existing data
 					vi["_id"] = helper.GetValueOf(existsData, "_id")
 					formattedUpdateData = append(formattedUpdateData, vi)
 				} else {
+					if err := permit.allowsNew(vi); err != nil {
+						return err
+					}
+
 					// Create new data
 					formattedCreateData = append(formattedCreateData, *m.formatInputData(vi, ImportInputAction))
 				}
 			} else {
+				if err := permit.allowsNew(vi); err != nil {
+					return err
+				}
+
 				// No unique keys found, treat as new data
 				formattedCreateData = append(formattedCreateData, *m.formatInputData(vi, ImportInputAction))
 			}
@@ -562,11 +704,11 @@ ParentLoop:
 			console.Error("DataModelQuery.Import", err.Error())
 		} else if createData != nil {
 			imported = len(*createData)
-			interfaceData := helper.ToList[interface{}](createData)
-			afterData = append(afterData, interfaceData...)
 
 			status = true
 			message = "SUCCESS"
+
+			m.recordSyncChanges(syncActionCreate, *createData, nil)
 		}
 
 		triggerAfter := m.runTriggerAction(AfterCreateTriggerAllAction, createData)
@@ -577,6 +719,14 @@ ParentLoop:
 		triggerAfter = m.runTriggerAction(AfterCreateTriggerAction, createData)
 		if result, ok := triggerAfter.([]datatype.DataMap); ok {
 			createData = &(result)
+		}
+
+		// Added after the triggers so the returned records include their
+		// changes, as Create's result does.
+		if err == nil && createData != nil {
+			for _, record := range *createData {
+				afterData = append(afterData, record)
+			}
 		}
 	}
 
@@ -606,53 +756,67 @@ ParentLoop:
 	result["updated"] = updated
 	result["data"] = afterData
 
-	m.Model.App.socketServer.Of("/").Broadcast("database", datatype.DataMap{
-		"action": "import",
-		"model":  m.Model.Name,
-	}, nil)
+	m.Model.App.invalidateCaches(m.Model.Name)
+
+	m.emitDatabaseEvent("import")
 
 	return result
 }
 
 func (m *DataModelQuery) Delete(where interface{}) interface{} {
+	if err := m.syncWriteAllowed(); err != nil {
+		return err
+	}
+
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
 
-	if !m.skipBeforeCommit {
-		triggerBefore := m.runTriggerAction(BeforeDeleteTriggerAllAction, m.where)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			m.WhereAll(helper.ToDataMap(triggerBefore))
-		}
-
-		triggerBefore = m.runTriggerAction(BeforeDeleteTriggerAction, m.where)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			m.WhereAll(helper.ToDataMap(triggerBefore))
-		}
+	if err := m.permit(PermissionDelete, nil); err != nil {
+		return err
 	}
+
+	if !m.skipBeforeCommit && !m.runWhereTriggers(BeforeDeleteTriggerAllAction, BeforeDeleteTriggerAction) {
+		return nil
+	}
+
+	m.applyPermitScope()
+
+	// The deleted records' ids, for the audit trail and the sync log.
+	var auditOldValues *[]datatype.DataMap
+	if m.auditEnabled() || m.syncEnabled() {
+		auditOldValues = m.collection().find()
+	}
+
 	result, err := m.collection().delete()
 
 	if err != nil {
 		return err
 	}
 
-	triggerAfter := m.runTriggerAction(AfterCreateTriggerAllAction, result)
+	if auditOldValues != nil {
+		m.recordSyncChanges(syncActionDelete, *auditOldValues, nil)
+	}
+
+	triggerAfter := m.runTriggerAction(AfterDeleteTriggerAllAction, result)
 	if helper.IsMap(triggerAfter) {
 		result = helper.ToDataMap(triggerAfter)
 	}
 
-	triggerAfter = m.runTriggerAction(AfterCreateTriggerAction, result)
+	triggerAfter = m.runTriggerAction(AfterDeleteTriggerAction, result)
 	if helper.IsMap(triggerAfter) {
 		result = helper.ToDataMap(triggerAfter)
 	}
 
-	m.Model.App.socketServer.Of("/").Broadcast("database", datatype.DataMap{
-		"action": "delete",
-		"model":  m.Model.Name,
-	}, nil)
+	if auditOldValues != nil {
+		for _, old := range *auditOldValues {
+			m.recordAuditChange("delete", m.auditDocumentId(old), old, nil)
+		}
+	}
+
+	m.Model.App.invalidateCaches(m.Model.Name)
+
+	m.emitDatabaseEvent("delete")
 
 	return result
 }
@@ -696,66 +860,104 @@ func (m *DataModelQuery) First(where interface{}) *datatype.DataMap {
 }
 
 func (m *DataModelQuery) FindOne(where interface{}) *datatype.DataMap {
+	if !m.prepareFind(where) {
+		return nil
+	}
+
+	return m.finishFindOne(m.collection().findOne())
+}
+
+// prepareFind applies where, the tenant filter, the permission check and the
+// before-find triggers. It returns false when the user may not read the
+// model, or a trigger vetoed the query.
+func (m *DataModelQuery) prepareFind(where interface{}) bool {
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
 
-	if !m.skipBeforeCommit {
-		triggerBefore := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			m.WhereAll(helper.ToDataMap(triggerBefore))
+	if m.permit(PermissionView, nil) != nil {
+		return false
+	}
+
+	if !m.skipBeforeCommit && !m.runWhereTriggers(BeforeFindTriggerAllAction, BeforeFindTriggerAction) {
+		return false
+	}
+
+	m.applyPermitScope()
+
+	return true
+}
+
+// runWhereTriggers runs the all-models trigger, then the model's own trigger,
+// on the query's where. The model's trigger sees the all-models trigger's
+// changes. A trigger returning false vetoes the query (false is returned); one
+// returning a map has it merged into the where.
+func (m *DataModelQuery) runWhereTriggers(allAction, action TriggerAction) bool {
+	for _, a := range [...]TriggerAction{allAction, action} {
+		result := m.runTriggerAction(a, m.where)
+		if v, ok := result.(bool); ok && !v {
+			return false
 		}
 
-		triggerBefore = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			m.WhereAll(helper.ToDataMap(triggerBefore))
+		if helper.IsMap(result) {
+			m.WhereAll(helper.ToDataMap(result))
 		}
 	}
 
-	result := m.collection().findOne()
+	return true
+}
 
-	triggerAfter := m.runTriggerAction(AfterFindTriggerAllAction, result)
-	if helper.IsMap(triggerAfter) {
-		v := helper.ToDataMap(triggerAfter)
-		result = &v
+// runInputTriggers runs the all-models trigger, then the model's own trigger,
+// on a write's input. A trigger returning false vetoes the write (ok is
+// false); one returning a map replaces the input.
+func (m *DataModelQuery) runInputTriggers(allAction, action TriggerAction, data datatype.DataMap) (datatype.DataMap, bool) {
+	for _, a := range [...]TriggerAction{allAction, action} {
+		result := m.runTriggerAction(a, data)
+
+		// console.Log("runInputTriggers", a, data, result)
+
+		if v, ok := result.(bool); ok && !v {
+			return data, false
+		}
+
+		if helper.IsMap(result) {
+			data = helper.ToDataMap(result)
+		}
 	}
 
-	triggerAfter = m.runTriggerAction(AfterFindTriggerAction, result)
-	if helper.IsMap(triggerAfter) {
-		v := helper.ToDataMap(triggerAfter)
-		result = &v
+	return data, true
+}
+
+// runRecordTriggers runs the all-models after-trigger, then the model's own,
+// on a single record. A trigger returning a map replaces the record.
+func (m *DataModelQuery) runRecordTriggers(allAction, action TriggerAction, result *datatype.DataMap) *datatype.DataMap {
+	for _, a := range [...]TriggerAction{allAction, action} {
+		triggerAfter := m.runTriggerAction(a, result)
+		if helper.IsMap(triggerAfter) {
+			v := helper.ToDataMap(triggerAfter)
+			result = &v
+		}
 	}
 
 	return result
 }
 
+// finishFindOne runs the after-find triggers on a fetched record.
+func (m *DataModelQuery) finishFindOne(result *datatype.DataMap) *datatype.DataMap {
+	return m.runRecordTriggers(AfterFindTriggerAllAction, AfterFindTriggerAction, result)
+}
+
 func (m *DataModelQuery) Find(where interface{}) *[]datatype.DataMap {
-	m.WhereAll(where)
-	m.addTenantId()
-
-	if !m.skipBeforeCommit {
-		triggerBefore := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			vl := make([]datatype.DataMap, 0)
-			return &vl
-		} else if helper.IsMap(triggerBefore) {
-			m.WhereAll(helper.ToDataMap(triggerBefore))
-		}
-
-		triggerBefore = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			vl := make([]datatype.DataMap, 0)
-			return &vl
-		} else if helper.IsMap(triggerBefore) {
-			m.WhereAll(helper.ToDataMap(triggerBefore))
-		}
+	if !m.prepareFind(where) {
+		vl := make([]datatype.DataMap, 0)
+		return &vl
 	}
 
-	result := m.collection().find()
+	return m.finishFind(m.collection().find())
+}
 
+// finishFind runs the after-find triggers on fetched records.
+func (m *DataModelQuery) finishFind(result *[]datatype.DataMap) *[]datatype.DataMap {
 	triggerAfter := m.runTriggerAction(AfterFindTriggerAllAction, result)
 	if helper.IsMapList(triggerAfter) {
 		v := helper.ToDataMapList(triggerAfter)
@@ -772,175 +974,81 @@ func (m *DataModelQuery) Find(where interface{}) *[]datatype.DataMap {
 }
 
 func (m *DataModelQuery) Paginate(where interface{}) *datatype.DataMap {
-	m.WhereAll(where)
-	m.addTenantId()
-
-	if !m.skipBeforeCommit {
-		triggerBefore := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			m.WhereAll(helper.ToDataMap(triggerBefore))
-		}
-
-		triggerBefore = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := triggerBefore.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(triggerBefore) {
-			m.WhereAll(helper.ToDataMap(triggerBefore))
-		}
+	if !m.prepareFind(where) {
+		return nil
 	}
 
-	result := m.collection().pagination()
+	return m.runRecordTriggers(AfterFindTriggerAllAction, AfterFindTriggerAction, m.collection().pagination())
+}
 
-	triggerAfter := m.runTriggerAction(AfterFindTriggerAllAction, result)
-	if helper.IsMap(triggerAfter) {
-		v := helper.ToDataMap(triggerAfter)
-		result = &v
+// emptyPage is the page Paginate would give for a query that matches nothing:
+// the page asked for, with no records on it. It stands in for the nil Paginate
+// returns when the read is refused.
+func emptyPage(m *DataModelQuery) datatype.DataMap {
+	perPage := -1
+	if m.limit > 0 {
+		perPage = m.limit
 	}
 
-	triggerAfter = m.runTriggerAction(AfterFindTriggerAction, result)
-	if helper.IsMap(triggerAfter) {
-		v := helper.ToDataMap(triggerAfter)
-		result = &v
+	currentPage := 1
+	if m.page > 1 {
+		currentPage = m.page
 	}
 
-	return result
+	return datatype.DataMap{
+		"total":       int64(0),
+		"perPage":     perPage,
+		"currentPage": currentPage,
+		"lastPage":    int64(0),
+		"from":        (perPage * (currentPage - 1)) + 1,
+		"to":          perPage * currentPage,
+		"data":        []datatype.DataMap{},
+	}
 }
 
 func (m *DataModelQuery) Summary(where interface{}) *datatype.DataMap {
-	m.WhereAll(where)
-	m.addTenantId()
-
-	if !m.skipBeforeCommit {
-		result := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
-
-		result = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
+	if !m.prepareFind(where) {
+		return nil
 	}
 
 	return m.collection().summary()
 }
 
 func (m *DataModelQuery) Count(where interface{}) int64 {
-	m.WhereAll(where)
-	m.addTenantId()
-
-	if !m.skipBeforeCommit {
-		result := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return 0
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
-
-		result = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return 0
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
+	if !m.prepareFind(where) {
+		return 0
 	}
 
 	return int64(m.collection().count())
 }
 
 func (m *DataModelQuery) Sum(target string, where interface{}) float64 {
-	m.WhereAll(where)
-	m.addTenantId()
-
-	if !m.skipBeforeCommit {
-		result := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return 0
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
-
-		result = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return 0
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
+	if !m.prepareFind(where) {
+		return 0
 	}
 
 	return float64(m.collection().sum(target))
 }
 
 func (m *DataModelQuery) Max(target string, where interface{}) interface{} {
-	m.WhereAll(where)
-	m.addTenantId()
-
-	if !m.skipBeforeCommit {
-		result := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
-
-		result = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
+	if !m.prepareFind(where) {
+		return nil
 	}
 
 	return m.collection().max(target)
 }
 
 func (m *DataModelQuery) Min(target string, where interface{}) interface{} {
-	m.WhereAll(where)
-	m.addTenantId()
-
-	if !m.skipBeforeCommit {
-		result := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
-
-		result = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return nil
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
+	if !m.prepareFind(where) {
+		return nil
 	}
 
 	return m.collection().min(target)
 }
 
 func (m *DataModelQuery) Average(target string, where interface{}) float64 {
-	m.WhereAll(where)
-	m.addTenantId()
-
-	if !m.skipBeforeCommit {
-		result := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return 0
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
-
-		result = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-		if v, ok := result.(bool); ok && !v {
-			return 0
-		} else if helper.IsMap(result) {
-			m.WhereAll(helper.ToDataMap(result))
-		}
+	if !m.prepareFind(where) {
+		return 0
 	}
 
 	return m.collection().average(target)
@@ -949,6 +1057,7 @@ func (m *DataModelQuery) Average(target string, where interface{}) float64 {
 func (m *DataModelQuery) Graph(where interface{}, p *graphql.ResolveParams) interface{} {
 	m.WhereAll(where)
 	m.addTenantId()
+	m.addProfileId()
 
 	ctx, _ := p.Context.Value(RequestContextKey).(*RequestContext)
 	parent := p.Source
@@ -1019,19 +1128,15 @@ func (m *DataModelQuery) Graph(where interface{}, p *graphql.ResolveParams) inte
 		m.Skip(v)
 	}
 
-	result := m.runTriggerAction(BeforeFindTriggerAllAction, m.where)
-	if v, ok := result.(bool); ok && !v {
+	if m.permit(PermissionView, nil) != nil {
 		return nil
-	} else if helper.IsMap(result) {
-		m.WhereAll(helper.ToDataMap(result))
 	}
 
-	result = m.runTriggerAction(BeforeFindTriggerAction, m.where)
-	if v, ok := result.(bool); ok && !v {
+	if !m.runWhereTriggers(BeforeFindTriggerAllAction, BeforeFindTriggerAction) {
 		return nil
-	} else if helper.IsMap(result) {
-		m.WhereAll(helper.ToDataMap(result))
 	}
+
+	m.applyFlatPermitScope()
 
 	whereFilter := make(map[string]FilterValue)
 	filterOps := append(append([]string{}, graphqlOperations...), graphqlArrayOperations...)
@@ -1175,20 +1280,29 @@ func (m *DataModelQuery) formatInputData(input datatype.DataMap, action InputAct
 				v = helper.ObjectID(v)
 			}
 
+			// Looked up after the id -> _id rename: "_id" is never a schema
+			// field, so the generated ObjectID above isn't replaced by the
+			// "id" field's (nil) default.
+			field, fieldExist := m.Model.Fields[k]
+
 			if vi, exist := input[k]; exist {
-				if helper.Contains(m.Model.IDKeys, k) {
+				if m.Model.fieldKindSets().id[k] {
 					if helper.IsNotEmpty(vi) {
-						v = helper.ObjectID(vi)
+						if helper.IsArray(vi) {
+							v = helper.ToList[bson.ObjectID](vi)
+						} else {
+							v = helper.ObjectID(vi)
+						}
 					} else {
 						v = vi
 					}
 				} else {
 					v = vi
 				}
-			} else if field, exist := m.Model.Fields[k]; exist {
+			} else if fieldExist {
 				v = field.DefaultValue
 
-				if helper.Contains(m.Model.DateFields, string(field.Name)) && v == "now" {
+				if m.Model.fieldKindSets().date[string(field.Name)] && v == "now" {
 					v = helper.GetTimestamp(nil)
 				}
 			}
@@ -1215,15 +1329,34 @@ func (m *DataModelQuery) formatInputData(input datatype.DataMap, action InputAct
 
 func (m *DataModelQuery) formatInputDataField(key string, value interface{}) interface{} {
 	var v interface{}
+	field, exist := m.Model.Fields[key]
 
 	if helper.IsNotEmpty(value) {
-		if helper.Contains(m.Model.IDKeys, key) || key == "id" || key == "_id" {
-			v = helper.ObjectID(value)
-		} else if helper.Contains(m.Model.DateFields, key) {
+		kinds := m.Model.fieldKindSets()
+
+		if kinds.id[key] || key == "id" || key == "_id" {
+			if exist {
+				if field.IsArray {
+					if helper.IsArray(value) {
+						v = helper.ToList[bson.ObjectID](value)
+					} else {
+						v = []bson.ObjectID{helper.ObjectID(value)}
+					}
+				} else {
+					if helper.IsArray(value) {
+						v = helper.ToList[bson.ObjectID](value)
+					} else {
+						v = helper.ObjectID(value)
+					}
+				}
+			} else {
+				v = helper.ObjectID(value)
+			}
+		} else if kinds.date[key] {
 			v = helper.GetTimestamp(value)
-		} else if helper.Contains(m.Model.NumberFields, key) {
+		} else if kinds.number[key] {
 			v = helper.ToInt(value)
-		} else if helper.Contains(m.Model.FloatFields, key) {
+		} else if kinds.float[key] {
 			v = helper.ToFloat(value)
 		} else {
 			v = value
@@ -1235,18 +1368,22 @@ func (m *DataModelQuery) formatInputDataField(key string, value interface{}) int
 	return v
 }
 
+// isTriggerAllAction reports whether action is one of the cross-model
+// ("...All") trigger actions.
+func isTriggerAllAction(action TriggerAction) bool {
+	switch action {
+	case BeforeFindTriggerAllAction, AfterFindTriggerAllAction,
+		BeforeCreateTriggerAllAction, AfterCreateTriggerAllAction,
+		BeforeUpdateTriggerAllAction, AfterUpdateTriggerAllAction,
+		BeforeDeleteTriggerAllAction, AfterDeleteTriggerAllAction:
+		return true
+	}
+
+	return false
+}
+
 func (m *DataModelQuery) runTriggerAction(action TriggerAction, data interface{}) interface{} {
 	model := m.Model
-	listAll := []string{
-		string(BeforeFindTriggerAllAction),
-		string(AfterFindTriggerAllAction),
-		string(BeforeCreateTriggerAllAction),
-		string(AfterCreateTriggerAllAction),
-		string(BeforeUpdateTriggerAllAction),
-		string(AfterUpdateTriggerAllAction),
-		string(BeforeDeleteTriggerAllAction),
-		string(AfterDeleteTriggerAllAction),
-	}
 
 	switch action {
 	case BeforeFindTriggerAction, BeforeFindTriggerAllAction:
@@ -1276,8 +1413,8 @@ func (m *DataModelQuery) runTriggerAction(action TriggerAction, data interface{}
 	var result interface{}
 	var err error
 
-	if helper.Contains(listAll, string(action)) {
-		result, err = model.App.triggerAllCallback(action, model, m.RequestContext, &m.QueryContext)
+	if isTriggerAllAction(action) {
+		result, err = model.App.triggerAllCallback(action, m, m.RequestContext, &m.QueryContext)
 	} else {
 		result, err = model.App.triggerCallback(model.Name, action, m.RequestContext, &m.QueryContext)
 	}
@@ -1286,9 +1423,56 @@ func (m *DataModelQuery) runTriggerAction(action TriggerAction, data interface{}
 		// if m.Model.Name == "Outlet" {
 		// 	logger.Error("runTriggerAction", action, err.Error())
 		// }
+
+		// A trigger that refuses a write (returns false) explains why in its error.
+		if v, ok := result.(bool); ok && !v {
+			m.vetoReason = err
+		}
 	}
 
 	return result
+}
+
+// VetoReason is the error a trigger gave when it refused this query's write,
+// or nil when no trigger refused it.
+func (m *DataModelQuery) VetoReason() error {
+	return m.vetoReason
+}
+
+// failureMessage explains a write that did not happen: the refusing trigger's
+// reason, else the error the write returned, else fallback.
+func failureMessage(model *DataModelQuery, outcome interface{}, fallback string) string {
+	if reason := model.VetoReason(); reason != nil && reason.Error() != "" {
+		return reason.Error()
+	}
+	if err, ok := outcome.(error); ok && err != nil {
+		return err.Error()
+	}
+	return fallback
+}
+
+// WhereFilters returns the query's where as it stands: what Where and WhereAll
+// were given, with the tenant and profile filters once the query runs. A
+// "...All" trigger reads it to see which records a write is about to change;
+// QueryContext.Filters only carries it for find and delete triggers. The map
+// is the query's own: narrow the query with Where rather than writing to it.
+func (m *DataModelQuery) WhereFilters() datatype.DataMap {
+	if m.where == nil {
+		m.where = make(datatype.DataMap)
+	}
+
+	return m.where
+}
+
+// ClearTenantId removes the tenant filter from the query, including one that
+// addTenantId or Where(TenantIDKey, ...) already added, and stops it being
+// added again when the query runs. Like SkipTenant, it also stops Create and
+// Import stamping the caller's tenant on new records.
+func (m *DataModelQuery) ClearTenantId() *DataModelQuery {
+	m.skipTenant = true
+	delete(m.where, TenantIDKey)
+
+	return m
 }
 
 func (m *DataModelQuery) addTenantId() {
@@ -1299,7 +1483,7 @@ func (m *DataModelQuery) addTenantId() {
 
 			if payload != nil && helper.IsNotEmpty(payload.TenantId) {
 				tenantId = payload.TenantId
-			} else {
+			} else if m.RequestContext.Request != nil {
 				tenantId = m.RequestContext.Request.TenantId()
 			}
 
@@ -1321,7 +1505,7 @@ func (m *DataModelQuery) getTenantId() interface{} {
 
 			if payload != nil && helper.IsNotEmpty(payload.TenantId) {
 				tenantId = payload.TenantId
-			} else {
+			} else if m.RequestContext.Request != nil {
 				tenantId = m.RequestContext.Request.TenantId()
 			}
 		}
@@ -1330,8 +1514,78 @@ func (m *DataModelQuery) getTenantId() interface{} {
 	return tenantId
 }
 
+// auditEnabled reports whether this write should be recorded on the audit trail:
+// audit trail must be enabled, the query must run within a request, and the
+// AuditTrail model itself is always excluded to avoid auditing its own writes.
+func (m *DataModelQuery) auditEnabled() bool {
+	if m.RequestContext == nil || m.RequestContext.Request == nil {
+		return false
+	}
+
+	if !m.Model.App.Config.AuditTrail.Enabled || m.Model.Name == "AuditTrail" {
+		return false
+	}
+
+	for _, excluded := range m.Model.App.Config.AuditTrail.ExcludeModels {
+		if excluded == m.Model.Name {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (m *DataModelQuery) auditDocumentId(data datatype.DataMap) string {
+	if data == nil {
+		return ""
+	}
+
+	if id := data[m.Model.PrimaryName]; helper.IsNotEmpty(id) {
+		return helper.ToString(id)
+	}
+
+	return helper.ToString(data["id"])
+}
+
+// recordAuditChange buffers one data change on the current request; it is
+// flushed as a single batch to the AuditTrail collection once the request ends.
+func (m *DataModelQuery) recordAuditChange(action string, documentId string, oldValues, newValues datatype.DataMap) {
+	if !m.auditEnabled() {
+		return
+	}
+
+	m.RequestContext.Request.AddAuditChange(AuditTrailChange{
+		Action:     action,
+		Collection: m.Model.Collection,
+		Model:      m.Model.Name,
+		DocumentId: documentId,
+		OldValues:  oldValues,
+		NewValues:  newValues,
+	})
+}
+
+// emitDatabaseEvent tells socket clients a model's data changed. A write to
+// a tenant's data only goes to that tenant's clients (and clients without a
+// tenant); other tenants' screens have nothing to refresh.
+func (m *DataModelQuery) emitDatabaseEvent(action string) {
+	tenantId := ""
+	if m.Model.HasTenant {
+		tenantId = idString(m.getTenantId())
+	}
+
+	m.Model.App.socketServer.Of("/").BroadcastToTenant(tenantId, "database", datatype.DataMap{
+		"action": action,
+		"model":  m.Model.Name,
+	})
+}
+
 func (m *DataModelQuery) collection() dataModelQueryStructure {
-	ctx := context.TODO()
+	// Queries made while handling a request stop if the client disconnects;
+	// anything else (cron jobs, background work) runs to completion.
+	ctx := context.Background()
+	if m.RequestContext != nil && m.RequestContext.Request != nil {
+		ctx = m.RequestContext.Request.DatabaseContext()
+	}
 
 	switch m.Model.DatabaseType {
 	case config.DBTypeMongodb:
@@ -1347,7 +1601,7 @@ func (m *DataModelQuery) collection() dataModelQueryStructure {
 			client: m.Model.DBConnect.sqlClient,
 		}
 	case config.DBTypeMysql:
-		return &mysqlConnection{
+		return &sqlConnection{
 			query:  m,
 			ctx:    &ctx,
 			client: m.Model.DBConnect.mysqlClient,

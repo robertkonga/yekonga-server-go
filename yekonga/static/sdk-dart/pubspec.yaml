@@ -1,0 +1,17 @@
+name: yekonga
+description: >-
+  Dart and Flutter client for yekonga-server-go: GraphQL and REST requests
+  with token refresh and end-to-end encryption, live queries and sockets.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  http: ^1.2.0
+  pointycastle: ^3.9.1
+  web_socket_channel: ^3.0.0
+
+dev_dependencies:
+  test: ^1.25.0

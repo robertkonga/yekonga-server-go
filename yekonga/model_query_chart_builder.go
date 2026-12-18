@@ -520,7 +520,20 @@ func (cb *ChartBuilder) getGroups(params map[string]interface{}, groupBy string,
 			model := Server.models[modelData.ClassName]
 
 			if model != nil {
+				// The labels are rows of another model sent back to the caller,
+				// so this query carries the chart's request, as a relation
+				// filter's does (relatedIds): the tenant filter applies and the
+				// model's triggers see who is asking. The access role and route
+				// are left out, as they are there: a model has no trigger for
+				// another model's role, and its absence would refuse the read.
 				modelQuery := model.Query()
+				if base := cb.dataModel; base != nil {
+					modelQuery.SetRequestContext(base.RequestContext)
+					if base.skipTenant {
+						modelQuery.SkipTenant()
+					}
+					modelQuery.authorize = base.authorize
+				}
 				modelQuery.WhereAll(where)
 				groupByConfig := map[string]interface{}{
 					"id":   fmt.Sprintf("$%s", model.PrimaryKey),

@@ -1,8 +1,10 @@
 package yekonga
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -15,9 +17,12 @@ import (
 
 	mainConfig "github.com/robertkonga/yekonga-server-go/config"
 	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/gateway/setting"
+	"github.com/robertkonga/yekonga-server-go/gateway/ai"
+	"github.com/robertkonga/yekonga-server-go/gateway/payment"
 	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/helper/console"
 	"github.com/robertkonga/yekonga-server-go/helper/logger"
+	"golang.org/x/sync/singleflight"
 )
 
 const COOKIE_ENABLED_KEY = "YEKONGA_ENABLED"
@@ -34,6 +39,8 @@ type StaticConfig struct {
 // Route represents a route with its pattern and parameters
 type Route struct {
 	pattern    string
+	re         *regexp.Regexp // compiled once from pattern in addRoute
+	encrypted  bool           // payloads are encrypted when endToEndEncryption is on
 	paramNames []string
 	handler    Handler
 }
@@ -46,9 +53,9 @@ type SystemHandler func(req *Request, res *Response) (interface{}, error)
 type Middleware func(req *Request, res *Response) (int, error)
 
 type CloudFunction func(interface{}, *RequestContext) (interface{}, error)
-type BackendCloudFunction func(interface{}) (*setting.SendResponse, error)
+type BackendCloudFunction func(interface{}) (interface{}, error)
 type TriggerFunction func(*RequestContext, *QueryContext) (interface{}, error)
-type TriggerAllFunction func(*DataModel, *RequestContext, *QueryContext) (interface{}, error)
+type TriggerAllFunction func(*DataModelQuery, *RequestContext, *QueryContext) (interface{}, error)
 type ActionCloudFunction func(*RequestContext, *QueryContext) (GraphqlActionResult, error)
 
 var Server *YekongaData
@@ -74,24 +81,67 @@ type YekongaData struct {
 	databaseStructure      *DatabaseStructure
 	graphqlBuild           *GraphqlAutoBuild
 	socketServer           *SocketServer
-	dbConnect              *DatabaseConnections
+	dbConnect              *DatabaseConnections            // the config's database
+	dbConnects             map[string]*DatabaseConnections // every database a model uses, by databaseConnectionKey
 	staticConfig           []*StaticConfig
 	logger                 *log.Logger
 	cronjob                *Cronjob
 	mut                    sync.RWMutex
 	publicRoutes           []string
-
-	Config   *mainConfig.YekongaConfig
-	RootPath string
-	IsDev    bool
+	guardedRoutes          []string
+	rateLimiter            *rateLimiterStore
+	rateLimiterOnce        sync.Once
+	errorGuard             *errorGuard
+	errorGuardOnce         sync.Once
+	ipWhitelist            *ipWhitelistStore
+	ipWhitelistOnce        sync.Once
+	paymentController      *payment.Controller
+	paymentControllerErr   error
+	paymentControllerOnce  sync.Once
+	tenantPayments         map[string]*tenantPaymentEntry
+	tenantPaymentsMu       sync.Mutex
+	aiProvider             ai.Provider
+	aiProviderErr          error
+	aiProviderOnce         sync.Once
+	driveFolders           map[string]string // tenant ID -> its Google Drive upload folder ID
+	driveFoldersMu         sync.RWMutex
+	driveFolderFlight      singleflight.Group
+	tenantCache            *lookupCache[tenantRecords]
+	tokenPaths             *tokenPaths
+	tokenPathsOnce         sync.Once
+	encryption             *payloadEncryption // see payloadEncryption()
+	encryptionOnce         sync.Once
+	tenantCatchCache       *lookupCache[*datatype.DataMap]
+	userCache              *lookupCache[*datatype.DataMap]
+	permissionCache        *lookupCache[*UserPermissions] // what each user may do; see permissions.go
+	permissionCodeCache    *lookupCache[[]string]         // each user's permission codes, as read from the records
+	permissionResolvers    []PermissionResolverFunc
+	permissionSourceModels map[string]bool        // models the resolvers read: a write to one drops permissionCache
+	entryPaths             map[string][]entryPath // per model, the models its records belong to; see entryPathsOf
+	entryPathsMu           sync.RWMutex
+	useMultipleDatabases   bool
+	sync                   *syncEngine // nil unless config sync.enabled
+	Config                 *mainConfig.YekongaConfig
+	RootPath               string
+	IsDev                  bool
 }
 
 // NewYekonga creates a new instance of Yekonga server
 func ServerConfig(config mainConfig.YekongaConfig, databaseStructure DatabaseStructure) *YekongaData {
+	return setServerConfigMultiple(config, MultipleDatabaseStructure{{Collections: databaseStructure}}, false)
+}
+
+// ServerConfigMultiple is ServerConfig with the models spread over several
+// databases; see MultipleDatabaseStructure.
+func ServerConfigMultiple(config mainConfig.YekongaConfig, databaseStructures MultipleDatabaseStructure) *YekongaData {
+	return setServerConfigMultiple(config, databaseStructures, true)
+}
+
+func setServerConfigMultiple(config mainConfig.YekongaConfig, databaseStructures MultipleDatabaseStructure, isMultiple bool) *YekongaData {
 	logger.LogoLarge()
 	mainConfig.SetYekongaConfig(&config)
-	databaseStructureCombined := NewDatabaseStructure(databaseStructure, &config)
-	systemModels := NewSystemModels(&config, databaseStructureCombined)
+	databaseStructureCombined, modelDatabases := databaseStructures.combine(&config)
+	systemModels := newSystemModels(&config, databaseStructureCombined, modelDatabases)
 	dbConnect := NewDatabaseConnections(&config)
 	resolverChartGroupData := SetDataGroups(systemModels)
 	exPath := "./"
@@ -108,6 +158,7 @@ func ServerConfig(config mainConfig.YekongaConfig, databaseStructure DatabaseStr
 		IsDev:    IsDev,
 
 		dbConnect:              dbConnect,
+		dbConnects:             map[string]*DatabaseConnections{databaseConnectionKey(&config, config.Database): dbConnect},
 		models:                 systemModels,
 		resolverChartGroupData: resolverChartGroupData,
 		databaseStructure:      databaseStructureCombined,
@@ -126,15 +177,31 @@ func ServerConfig(config mainConfig.YekongaConfig, databaseStructure DatabaseStr
 		authTriggerFunctions:   make(map[TriggerAction]TriggerFunction),
 		publicRoutes:           make([]string, 0),
 		logger:                 &log.Logger{},
+		useMultipleDatabases:   isMultiple,
 	}
 
-	dbConnect.appPath = Server.HomeDirectory()
+	Server.initLookupCaches()
+
 	SetSystemModelDBconnection(Server, &systemModels)
 
 	graphqlBuild := NewGraphqlAutoBuild(Server, systemModels)
 	Server.graphqlBuild = graphqlBuild
 
-	dbConnect.connect()
+	for _, dc := range Server.dbConnects {
+		dc.appPath = Server.HomeDirectory()
+		dc.connect()
+	}
+	go Server.ensureIndexes()
+	Server.ensureSQLSchema()
+	Server.sync = newSyncEngine(Server)
+	if Server.sync != nil {
+		Server.sync.loadClocks()
+	}
+	Server.initStorage()
+	if config.EndToEndEncryption {
+		// Report a key that can't be used now, not on the first request.
+		Server.payloadEncryption()
+	}
 	Server.initialize()
 	Server.cronjob = NewCronjob(Server)
 	Server.setNotification()
@@ -153,6 +220,27 @@ func ServerConfigJson(configFile string, databaseFile string) {
 	ServerLoad(configFile, databaseFile)
 }
 
+// ServerLoadMultiple is ServerLoad for a database structure file listing
+// several databases; see NewMultipleDatabaseStructureFile.
+func ServerLoadMultiple(configFile string, databaseFile string) {
+	config := mainConfig.NewYekongaConfig(configFile)
+	databaseStructures := NewMultipleDatabaseStructureFile(databaseFile)
+
+	ServerConfigMultiple(*config, databaseStructures)
+}
+
+func (y *YekongaData) Emit(action string, data any) {
+	y.socketServer.Of("/").Broadcast(action, data, nil)
+}
+
+func (y *YekongaData) EmitTo(room, action string, data any) {
+	y.socketServer.Of("/").SendToRoom(room, action, data, nil)
+}
+
+func (y *YekongaData) EmitToTenant(tenantId, action string, data any) {
+	y.socketServer.Of("/").BroadcastToTenant(tenantId, action, data)
+}
+
 func (y *YekongaData) Model(name string) *DataModel {
 	if mod, ok := y.models[name]; ok {
 		return mod
@@ -168,9 +256,60 @@ func (y *YekongaData) ModelQuery(name string) *DataModelQuery {
 
 	if model != nil {
 		return model.Query()
+	} else {
+		console.Error("ModelQuery.name model does not exists %v", name)
 	}
 
 	return nil
+}
+
+// flushAuditTrail persists every data change collected on this request as a
+// single batch, once the request has finished. It runs off the request's
+// goroutine so it never delays the response.
+func (y *YekongaData) flushAuditTrail(req *Request) {
+	if !y.Config.AuditTrail.Enabled {
+		return
+	}
+
+	changes := req.AuditChanges()
+	if len(changes) == 0 {
+		return
+	}
+
+	auth := req.Auth()
+	client := req.Client()
+
+	go func() {
+		auditModel := y.ModelQuery("AuditTrail")
+		if auditModel == nil {
+			return
+		}
+
+		for _, change := range changes {
+			data := datatype.DataMap{
+				"action":     change.Action,
+				"collection": change.Collection,
+				"model":      change.Model,
+				"documentId": change.DocumentId,
+				"oldValues":  change.OldValues,
+				"newValues":  change.NewValues,
+			}
+
+			if auth != nil {
+				data["tenantId"] = auth.TenantID
+				data["profileId"] = auth.ProfileID
+				data["userId"] = auth.UserId
+			}
+
+			if client != nil {
+				data["ipAddress"] = client.IpAddress
+				data["userAgent"] = client.UserAgent
+				data["browser"] = client.UserAgent
+			}
+
+			auditModel.SkipBeforeCommit().Create(data)
+		}
+	}()
 }
 
 func (y *YekongaData) HomeDirectory() string {
@@ -232,9 +371,12 @@ type parsedSegment struct {
 
 // parseSegment handles a single path segment that contains one or more params.
 // e.g. "user-:name-:action" → params: ["name","action"], pattern: "user-([^/-]+)-([^/]+)"
-func parseSegment(part string) (parsedSegment, error) {
-	paramRe := regexp.MustCompile(`:([a-zA-Z0-9_]+)(\?)?`)
+var (
+	paramRe      = regexp.MustCompile(`:([a-zA-Z0-9_]+)(\?)?`)
+	validParamRe = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
+)
 
+func parseSegment(part string) (parsedSegment, error) {
 	var params []string
 	var patternBuf strings.Builder
 
@@ -295,14 +437,11 @@ func parseSegment(part string) (parsedSegment, error) {
 }
 
 func isValidParam(param string) bool {
-	match, _ := regexp.MatchString("^[a-zA-Z0-9]+$", param)
-	return match
+	return validParamRe.MatchString(param)
 }
 
 // matchRoute checks if a path matches a compiled route regex and extracts parameters.
-func matchRoute(pattern string, paramNames []string, path string) (bool, map[string]string) {
-	re := regexp.MustCompile(pattern)
-
+func matchRoute(re *regexp.Regexp, paramNames []string, path string) (bool, map[string]string) {
 	matches := re.FindStringSubmatch(path)
 
 	// if strings.Contains(path, "/nome") {
@@ -338,6 +477,7 @@ func (y *YekongaData) addRoute(method, pattern string, handler Handler) {
 	}
 
 	pattern = y.AppendBaseUrl(pattern)
+	encrypted := y.isEncryptedPattern(pattern)
 	paramNames, normalized := parseRoute(pattern)
 
 	// if strings.Contains(pattern, "/nome") {
@@ -348,8 +488,10 @@ func (y *YekongaData) addRoute(method, pattern string, handler Handler) {
 
 	y.routes[method] = append(y.routes[method], Route{
 		pattern:    normalized,
+		re:         regexp.MustCompile(normalized),
 		paramNames: paramNames,
 		handler:    handler,
+		encrypted:  encrypted,
 	})
 }
 
@@ -370,13 +512,13 @@ func (y *YekongaData) AppendBaseUrl(pattern string) string {
 }
 
 func (y *YekongaData) findRoute(method, path string) (*Route, map[string]string) {
-	y.mut.Lock()
+	y.mut.RLock()
 	routes := y.routes[method]
-	y.mut.Unlock()
+	y.mut.RUnlock()
 
-	for _, route := range routes {
-		if matches, params := matchRoute(route.pattern, route.paramNames, path); matches {
-			return &route, params
+	for i := range routes {
+		if matches, params := matchRoute(routes[i].re, routes[i].paramNames, path); matches {
+			return &routes[i], params
 		}
 	}
 
@@ -391,6 +533,8 @@ func (y *YekongaData) Middleware(middleware Middleware, middlewareType Middlewar
 		y.initMiddlewares = append(y.initMiddlewares, middleware)
 	case PreloadMiddleware:
 		y.preloadMiddlewares = append(y.preloadMiddlewares, middleware)
+	case CatchMiddleware:
+		y.catchMiddlewares = append(y.catchMiddlewares, middleware)
 	default:
 		y.logger.Printf("Unknown middlewares type: %s, select between global, init, or preload", middlewareType)
 	}
@@ -456,15 +600,6 @@ func (y *YekongaData) All(path string, handler Handler) {
 
 // Static configures static file serving
 func (y *YekongaData) Static(config StaticConfig) error {
-	if y.staticConfig == nil {
-		total := 10
-		if y.Config != nil {
-			total = len(y.Config.Public)
-		}
-
-		y.staticConfig = make([]*StaticConfig, total)
-	}
-
 	// Set default values if not provided
 	if config.IndexFile == "" {
 		config.IndexFile = "index.html"
@@ -473,7 +608,7 @@ func (y *YekongaData) Static(config StaticConfig) error {
 		config.Extensions = DefaultExtensions[:]
 	}
 	if config.CacheMaxAge == 0 {
-		config.CacheMaxAge = 86400 // 24 hours
+		config.CacheMaxAge = 2592000 // 24 hours
 	}
 
 	// Verify directory exists
@@ -487,23 +622,21 @@ func (y *YekongaData) Static(config StaticConfig) error {
 	return nil
 }
 
+// staticConfigs returns the registered static directories. Static only ever
+// appends, so the returned slice is safe to read while more are added.
+func (y *YekongaData) staticConfigs() []*StaticConfig {
+	y.mut.RLock()
+	defer y.mut.RUnlock()
+
+	return y.staticConfig
+}
+
 // isStaticPath checks if the path is for static file serving
 func (y *YekongaData) isStaticPath(path string) bool {
-	if y.staticConfig == nil {
-		y.staticConfig = make([]*StaticConfig, 10)
-	}
+	ext := filepath.Ext(path)
 
-	count := len(y.staticConfig)
-	if count == 0 {
-		return false
-	}
-
-	for i := 0; i < count; i++ {
-		y.mut.RLock()
-		static := y.staticConfig[i]
-		y.mut.RUnlock()
-
-		if static != nil && helper.Contains(static.Extensions, filepath.Ext(path)) {
+	for _, static := range y.staticConfigs() {
+		if static != nil && helper.Contains(static.Extensions, ext) {
 			return true
 		}
 	}
@@ -513,19 +646,8 @@ func (y *YekongaData) isStaticPath(path string) bool {
 
 // handleStaticFile serves static files
 func (y *YekongaData) handleStaticFile(w http.ResponseWriter, r *http.Request) bool {
-	if y.staticConfig == nil {
-		y.staticConfig = make([]*StaticConfig, 10)
-	}
-
-	count := len(y.staticConfig)
-	if count == 0 {
-		return false
-	}
-
-	for i := 0; i < count; i++ {
-		static := y.staticConfig[i]
-
-		if helper.IsNotEmpty(static) {
+	for _, static := range y.staticConfigs() {
+		if static != nil {
 			// Remove path prefix to get relative file path
 			urlPath := strings.TrimPrefix(r.URL.Path, static.PathPrefix)
 			urlPath = strings.TrimPrefix(urlPath, "/")
@@ -546,8 +668,13 @@ func (y *YekongaData) handleStaticFile(w http.ResponseWriter, r *http.Request) b
 				ext := strings.ToLower(path.Ext(filePath))
 				for _, allowedExt := range static.Extensions {
 					if ext == allowedExt {
-						// Set cache headers
-						w.Header().Set("Cache-Control", fmt.Sprintf("max-age=%d", static.CacheMaxAge))
+						// Set cache headers; uploaded files are cached for 1 year
+						cacheMaxAge := static.CacheMaxAge
+						slashPath := "/" + strings.TrimPrefix(filepath.ToSlash(filePath), "/")
+						if strings.Contains(slashPath, "/public/uploads/") {
+							cacheMaxAge = 31536000
+						}
+						w.Header().Set("Cache-Control", fmt.Sprintf("max-age=%d", cacheMaxAge))
 
 						// Serve the file
 						http.ServeFile(w, r, filePath)
@@ -577,6 +704,10 @@ func (y *YekongaData) SetPublicRoute(route string) {
 	y.publicRoutes = append(y.publicRoutes, route)
 }
 
+func (y *YekongaData) SetGuardRoute(route string) {
+	y.guardedRoutes = append(y.guardedRoutes, route)
+}
+
 // ServeHTTP implements the http.Handler interface
 func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// logger.Info("ServeHTTP", "All routes pass")
@@ -584,12 +715,25 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var status int
 	var rawBody interface{}
 
+	// Block sources that have tripped the error guard (too many 400/401/403/404
+	// responses per second, i.e. scanning, brute-forcing, or enumeration)
+	// before doing anything else at all, including static file lookups.
+	if !y.checkErrorGuardBlock(w, r) {
+		return
+	}
+
 	// Check for static file requests first
 	// console.Info("Static file request:", r.URL.Path)
 	if y.isStaticPath(r.URL.Path) {
 		if y.handleStaticFile(w, r) {
 			return
 		}
+	}
+
+	// Reject over-budget clients before doing any request parsing, so an
+	// abusive client can't burn CPU/memory on multipart or JSON decoding.
+	if !y.checkRateLimit(w, r) {
+		return
 	}
 
 	origin := "*"
@@ -610,8 +754,20 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// to account for form headers and boundaries.
-	maxUploadSize := int64(310 << 20) // ~310 MB
+	maxUploadSize := y.Config.Security.MaxBodyBytes
+	if maxUploadSize <= 0 {
+		maxUploadSize = int64(310 << 20) // ~310 MB
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+
+	// Payment gateways sign the raw body, so keep a copy of it for the
+	// webhook handler before the form/JSON parsing below consumes it.
+	var paymentWebhookBody []byte
+	isPaymentWebhook := y.isPaymentWebhookPath(r.URL.Path)
+	if isPaymentWebhook {
+		paymentWebhookBody, _ = io.ReadAll(io.LimitReader(r.Body, paymentWebhookMaxBodyBytes))
+		r.Body = io.NopCloser(bytes.NewReader(paymentWebhookBody))
+	}
 
 	// 1. Parse the multipart form (max 32MB in memory)
 	r.ParseMultipartForm(32 << 20)
@@ -636,6 +792,10 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	json.NewDecoder(r.Body).Decode(&rawBody)
 
+	if isPaymentWebhook {
+		r.Body = io.NopCloser(bytes.NewReader(paymentWebhookBody))
+	}
+
 	route, params := y.findRoute(r.Method, r.URL.Path)
 
 	req := Request{
@@ -646,9 +806,12 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		App:         y,
 	}
 
+	stopWatchingDisconnect := req.watchDisconnect()
+	defer stopWatchingDisconnect()
+
 	res := Response{
 		httpResponseWriter: &w,
-		staticConfig:       y.staticConfig,
+		staticConfig:       y.staticConfigs(),
 		request:            &req,
 		headers:            make(MIMEHeader, 0),
 		statusCode:         http.StatusOK,
@@ -658,13 +821,19 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("access-control-allow-origin", origin)
 	}
 
-	w.Header().Set("access-control-allow-headers", "content-type, authorization, x-requested-with, x-csrf-token, timezone, upgrade-insecure-requests")
+	w.Header().Set("access-control-allow-headers", "content-type, authorization, x-requested-with, x-csrf-token, timezone, upgrade-insecure-requests, x-yekonga-encryption-key")
 	w.Header().Set("access-control-allow-credentials", "true")
 	w.Header().Set("access-control-allow-methods", "GET, POST, OPTIONS, PUT, PATCH, DELETE")
 	w.Header().Set("keep-alive", "timeout=5, max=98")
 	w.Header().Set("connection", "keep-alive")
 
 	defer res.Close()
+	defer y.flushAuditTrail(&req)
+
+	// Decrypt the body first, so the middlewares and the handler see it.
+	if !y.openEncryptedRequest(route, &req, &res) {
+		return
+	}
 
 	// Apply middlewares
 	status, err = MasterKeyMiddleware(&req, &res)
@@ -753,10 +922,22 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var err error
 		var textPage []byte
 
-		// Apply middlewares
+		// No route matched: the catch middlewares run in order until one
+		// responds. An error aborts, as in the other chains. If none
+		// responds, the default page below is served. (Only the first used
+		// to run, and an empty 200 was sent when it didn't respond.)
 		for _, middleware := range y.catchMiddlewares {
-			if middleware != nil {
-				_, err = middleware(&req, &res)
+			if middleware == nil {
+				continue
+			}
+
+			status, err := middleware(&req, &res)
+			if err != nil {
+				res.Abort(status, err.Error())
+				return
+			}
+
+			if res.wroteHeader {
 				return
 			}
 		}
@@ -765,6 +946,7 @@ func (y *YekongaData) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			textPage = []byte("Welcome to Yekonga Server")
 			htmlPage, err = StaticFS.ReadFile("static/index.html")
 		} else {
+			y.recordErrorResponse(&req, http.StatusNotFound)
 			w.WriteHeader(http.StatusNotFound)
 			textPage = []byte("404 Page Not Found")
 			htmlPage, err = StaticFS.ReadFile("static/404.html")
@@ -818,25 +1000,81 @@ func (y *YekongaData) Start(address interface{}) {
 
 	logRunningServer(serverPort, y.Config.Ports.Secure)
 	y.runWhenReady()
+	y.sync.start()
+
+	httpServer := y.newHTTPServer(serverPort)
 
 	if y.Config.Ports.Secure {
 		go func() {
 			httpMux := http.NewServeMux()
 			httpMux.HandleFunc("/", redirectToHTTPS)
 
-			err := http.ListenAndServe(":"+fmt.Sprint(y.Config.Ports.Server), httpMux)
+			redirectServer := y.newHTTPServer(":" + fmt.Sprint(y.Config.Ports.Server))
+			redirectServer.Handler = httpMux
+
+			err := redirectServer.ListenAndServe()
 			if err != nil {
 				fmt.Println("HTTP server error:", err)
 			}
 		}()
 
-		if err := http.ListenAndServeTLS(serverPort, "certificate/cert.pem", "certificate/key.pem", y); err != nil {
+		if err := httpServer.ListenAndServeTLS("certificate/cert.pem", "certificate/key.pem"); err != nil {
 			logger.Error("Error starting https server", err)
 		}
 	} else {
-		if err := http.ListenAndServe(serverPort, y); err != nil {
+		if err := httpServer.ListenAndServe(); err != nil {
 			logger.Error("Error starting server", err)
 		}
+	}
+}
+
+// newHTTPServer builds an *http.Server with explicit timeouts and header size
+// limits so a slow or abusive client can't hold a connection open indefinitely
+// (Slowloris-style resource exhaustion). Values come from config.Security.
+//
+// ReadHeaderTimeout and IdleTimeout default to safe non-zero values because
+// no legitimate client has a reason to trickle in headers or sit idle between
+// requests. ReadTimeout and WriteTimeout default to 0 (no limit, matching the
+// server's previous behavior) because this framework allows request bodies up
+// to ~310MB (see config.Security.MaxBodyBytes) and can stream large exports
+// (CSV/Excel/PDF) back to the client — a blanket deadline there would cut off
+// legitimate slow-network uploads/downloads along with abusive ones. Set them
+// explicitly in config.json once you know the real traffic profile, or handle
+// slow-read/slow-write protection at a reverse proxy in front of this server.
+func (y *YekongaData) newHTTPServer(addr string) *http.Server {
+	sec := y.Config.Security
+
+	var readTimeout, writeTimeout time.Duration
+	if sec.ReadTimeoutSeconds > 0 {
+		readTimeout = time.Duration(sec.ReadTimeoutSeconds) * time.Second
+	}
+	if sec.WriteTimeoutSeconds > 0 {
+		writeTimeout = time.Duration(sec.WriteTimeoutSeconds) * time.Second
+	}
+
+	readHeaderTimeout := 5 * time.Second
+	if sec.ReadHeaderTimeoutSeconds > 0 {
+		readHeaderTimeout = time.Duration(sec.ReadHeaderTimeoutSeconds) * time.Second
+	}
+
+	idleTimeout := 60 * time.Second
+	if sec.IdleTimeoutSeconds > 0 {
+		idleTimeout = time.Duration(sec.IdleTimeoutSeconds) * time.Second
+	}
+
+	maxHeaderBytes := sec.MaxHeaderBytes
+	if maxHeaderBytes <= 0 {
+		maxHeaderBytes = http.DefaultMaxHeaderBytes // 1 MB
+	}
+
+	return &http.Server{
+		Addr:              addr,
+		Handler:           y,
+		ReadTimeout:       readTimeout,
+		ReadHeaderTimeout: readHeaderTimeout,
+		WriteTimeout:      writeTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 }
 

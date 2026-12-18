@@ -51,6 +51,8 @@ type DataModelField struct {
 	ForeignKey   DataModelFieldForeignKey
 	Options      []DataModelFieldOptions
 	ID           bool
+	Index        bool
+	Unique       bool
 }
 
 type DataModelFieldForeignKey struct {
@@ -58,6 +60,7 @@ type DataModelFieldForeignKey struct {
 	ModelName  string
 	PrimaryKey string
 	ForeignKey string
+	Many       bool
 }
 
 type DataModel struct {
@@ -74,6 +77,7 @@ type DataModel struct {
 	PrimaryKey     string
 	PrimaryName    string
 	HasTenant      bool
+	HasProfile     bool // one of the app's own models with a profileId: scoped to the request's profile (hasTenantProfile)
 	Required       []string
 	Protected      []string
 	DateFields     []string
@@ -86,17 +90,30 @@ type DataModel struct {
 	ParentKeys     []string
 	RelativeKeys   []string
 	IDKeys         []string
+	kinds          *fieldKinds // IDKeys etc. as sets; set by initialize
 	Fields         map[string]DataModelField
 	ParentFields   map[string]DataModelFieldForeignKey
 	ChildrenFields map[string]DataModelFieldForeignKey
 	DatabaseType   config.DatabaseType
+	// DatabaseSetting is the database this model is stored in: the config's
+	// database unless a MultipleDatabaseStructure entry gave it another.
+	DatabaseSetting config.DatabaseSettings
 }
 
 func NewSystemModels(config *config.YekongaConfig, database *DatabaseStructure) map[string]*DataModel {
+	return newSystemModels(config, database, nil)
+}
+
+// newSystemModels is NewSystemModels with each collection in settings stored
+// in that database instead of the config's.
+func newSystemModels(config *config.YekongaConfig, database *DatabaseStructure, settings map[string]config.DatabaseSettings) map[string]*DataModel {
 	var models map[string]*DataModel = map[string]*DataModel{}
 
 	for k, v := range *database {
 		model := newDataModel(config, k, v)
+		if s, ok := settings[k]; ok {
+			model.setDatabaseSetting(s)
+		}
 		models[model.Name] = model
 	}
 
@@ -108,6 +125,9 @@ func NewSystemModels(config *config.YekongaConfig, database *DatabaseStructure) 
 				parentForeign.PrimaryKey,
 				parentForeign.ForeignKey,
 			)
+			if parentForeign.Many {
+				parentName = helper.Pluralize(parentName)
+			}
 
 			if _, ok := models[parentForeign.ModelName]; ok {
 				parentForeign.Model = models[parentForeign.ModelName]
@@ -116,7 +136,6 @@ func NewSystemModels(config *config.YekongaConfig, database *DatabaseStructure) 
 			if _, ok := m.ParentFields[parentName]; !ok {
 				m.ParentFields[parentName] = parentForeign
 			}
-
 			// --------------------------------
 
 			childForeign := m.Fields[v].ForeignKey
@@ -143,7 +162,7 @@ func NewSystemModels(config *config.YekongaConfig, database *DatabaseStructure) 
 func SetSystemModelDBconnection(app *YekongaData, systemModels *map[string]*DataModel) {
 	for _, m := range *systemModels {
 		m.App = app
-		m.DBConnect = app.dbConnect
+		m.DBConnect = app.databaseConnection(m.DatabaseSetting)
 	}
 }
 
@@ -174,13 +193,18 @@ func SetDataGroups(models map[string]*DataModel) map[string]ResolverChartGroupDa
 
 func newDataModel(config *config.YekongaConfig, collection string, fields map[string]CollectionFieldConfig) *DataModel {
 	model := DataModel{
-		Config:       config,
-		DatabaseType: config.Database.Kind,
+		Config: config,
 	}
 
+	model.setDatabaseSetting(config.Database)
 	model.initialize(collection, fields)
 
 	return &model
+}
+
+func (m *DataModel) setDatabaseSetting(settings config.DatabaseSettings) {
+	m.DatabaseSetting = settings
+	m.DatabaseType = settings.Kind
 }
 
 func (m *DataModel) initialize(collection string, fields map[string]CollectionFieldConfig) {
@@ -216,6 +240,10 @@ func (m *DataModel) initialize(collection string, fields map[string]CollectionFi
 
 		if k == TenantIDKey {
 			m.HasTenant = true
+		}
+
+		if k == ProfileIDKey && !isBuiltInCollection(collection) {
+			m.HasProfile = true
 		}
 
 		field := *m.getDataModelField(k, v)
@@ -281,12 +309,50 @@ func (m *DataModel) initialize(collection string, fields map[string]CollectionFi
 	}
 
 	sort.Strings(m.ValidFields)
+
+	m.kinds = buildFieldKinds(m)
+}
+
+// fieldKinds holds the model's field-type lists as sets, for lookups done
+// per field on every write.
+type fieldKinds struct {
+	id, date, number, float map[string]bool
+}
+
+func buildFieldKinds(m *DataModel) *fieldKinds {
+	toSet := func(names []string) map[string]bool {
+		set := make(map[string]bool, len(names))
+		for _, name := range names {
+			set[name] = true
+		}
+		return set
+	}
+
+	return &fieldKinds{
+		id:     toSet(m.IDKeys),
+		date:   toSet(m.DateFields),
+		number: toSet(m.NumberFields),
+		float:  toSet(m.FloatFields),
+	}
+}
+
+// fieldKindSets returns the sets built with the model, or builds them for a
+// model that wasn't made by initialize.
+func (m *DataModel) fieldKindSets() *fieldKinds {
+	if m.kinds != nil {
+		return m.kinds
+	}
+
+	return buildFieldKinds(m)
 }
 
 func (m *DataModel) getDataModelField(name string, field CollectionFieldConfig) *DataModelField {
 	return getDataModelField(name, field)
 }
 
+// Query starts a query with no request: it runs as server code, with no tenant
+// filter and with triggers that see a nil RequestContext. A query made for a
+// client must be given that client's request (SetRequestContext) before it runs.
 func (m *DataModel) Query() *DataModelQuery {
 	return &DataModelQuery{
 		Model: m,
@@ -371,6 +437,7 @@ func getDataModelField(name string, field CollectionFieldConfig) *DataModelField
 				ModelName:  helper.ToCamelCase(parentCollection),
 				PrimaryKey: parentKey,
 				ForeignKey: name,
+				Many:       isArray,
 			}
 		}
 	}
@@ -386,5 +453,7 @@ func getDataModelField(name string, field CollectionFieldConfig) *DataModelField
 		Options:      options,
 		IsArray:      isArray,
 		ID:           kind == DataModelID,
+		Index:        field.Index,
+		Unique:       field.Unique,
 	}
 }

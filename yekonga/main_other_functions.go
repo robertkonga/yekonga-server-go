@@ -7,37 +7,35 @@ import (
 )
 
 func (y *YekongaData) GetTenantConfig(req *Request) *config.TenantConfig {
-	tenantModelName := "Tenant"
 	client := req.Client()
 	host := client.OriginDomain()
 
-	var tenant any
+	var tenant *datatype.DataMap
+	var tenantConfig *datatype.DataMap
+	var profile *datatype.DataMap
+	var profileConfig *datatype.DataMap
 
 	if req.App.Config.HasTenant {
-		tenant = req.App.ModelQuery(tenantModelName).SkipBeforeCommit().FindOne(datatype.DataMap{
-			"OR": []datatype.DataMap{
-				{"domain": host},
-				{"subdomain": host},
-				{"customDomain": host},
-				{"customSubdomain": host},
-			},
-		})
-
+		records := req.App.resolveHost(host)
+		tenant, tenantConfig, profile = records.tenant, records.tenantConfig, records.profile
+		profileConfig = records.profileConfig
 	}
 
-	if helper.IsNotEmpty(tenant) {
-		tenantConfigModelName := "TenantConfig"
+	if tenant != nil {
 		tenantId := helper.GetValueOf(tenant, "id")
-
-		tenantConfig := req.App.ModelQuery(tenantConfigModelName).SkipTenant().SkipBeforeCommit().FindOne(datatype.DataMap{
-			"tenantId": tenantId,
-		})
 		// console.Log("tenantConfig", tenantId, tenantConfig)
 
-		if helper.IsEmpty(tenantConfig) {
+		if tenantConfig == nil {
 			tenantConfig = &datatype.DataMap{
 				"tenantId": tenantId,
 			}
+		}
+
+		// On a profile's domain, the settings the profile has of its own go
+		// over the tenant's.
+		if profileConfig != nil {
+			merged := profileSettings(*tenantConfig, *profileConfig)
+			tenantConfig = &merged
 		}
 
 		if helper.IsNotEmpty(tenantConfig) {
@@ -49,6 +47,7 @@ func (y *YekongaData) GetTenantConfig(req *Request) *config.TenantConfig {
 				port = ":" + port
 			}
 
+			defaultTheme := helper.GetValueOf(tenantConfig, "defaultTheme")
 			lightTheme := helper.GetValueOfMap(tenantConfig, "lightTheme")
 			darkTheme := helper.GetValueOfMap(tenantConfig, "darkTheme")
 			baseUrl := client.Proto + "://" + host + port
@@ -56,6 +55,25 @@ func (y *YekongaData) GetTenantConfig(req *Request) *config.TenantConfig {
 			logoUrl := helper.GetBaseUrl(logoStr, host)
 			faviconStr := helper.GetValueOfString(lightTheme, "favicon")
 			faviconUrl := helper.GetBaseUrl(faviconStr, host)
+			tenantName := helper.GetValueOfString(tenant, "name")
+			description := helper.GetValueOf(tenant, "description")
+
+			if helper.IsEmpty(description) {
+				description = "This is " + tenantName + " main website"
+			}
+
+			// The tenant's language is on the Tenant record; a profile's
+			// override comes with its settings.
+			language := helper.GetValueOf(tenant, "language")
+			if profileConfig != nil && helper.IsNotEmpty(helper.GetValueOf(profileConfig, "language")) {
+				language = helper.GetValueOf(profileConfig, "language")
+			}
+
+			if defaultTheme == "lightTheme" {
+				defaultTheme = "light"
+			} else if defaultTheme == "darkTheme" {
+				defaultTheme = "dark"
+			}
 
 			data := datatype.DataMap{
 				"domain":            host,
@@ -63,9 +81,9 @@ func (y *YekongaData) GetTenantConfig(req *Request) *config.TenantConfig {
 				"appName":           y.Config.AppName,
 				"baseUrl":           baseUrl,
 				"userId":            helper.GetValueOf(tenant, "userId"),
-				"tenantName":        helper.GetValueOf(tenant, "name"),
-				"description":       helper.GetValueOf(tenant, "description"),
-				"language":          helper.GetValueOf(tenant, "language"),
+				"tenantName":        tenantName,
+				"description":       description,
+				"language":          language,
 				"type":              helper.GetValueOf(tenant, "type"),
 				"address":           helper.GetValueOf(tenant, "address"),
 				"email":             helper.GetValueOf(tenant, "email"),
@@ -75,10 +93,19 @@ func (y *YekongaData) GetTenantConfig(req *Request) *config.TenantConfig {
 				"smtp":              helper.GetValueOf(tenantConfig, "smtp"),
 				"sms":               helper.GetValueOf(tenantConfig, "sms"),
 				"whatsapp":          helper.GetValueOf(tenantConfig, "whatsapp"),
+				"lightBackground":   helper.GetValueOfString(lightTheme, "background.body"),
+				"darkBackground":    helper.GetValueOfString(darkTheme, "background.body"),
+				"defaultTheme":      defaultTheme,
 				"lightTheme":        lightTheme,
 				"darkTheme":         darkTheme,
 				"hasMembership":     helper.GetValueOf(tenantConfig, "hasMembership"),
 				"publicCanRegister": helper.GetValueOf(tenantConfig, "publicCanRegister"),
+				"websiteConfig":     helper.GetValueOf(tenantConfig, "websiteConfig"),
+			}
+
+			if profile != nil {
+				data["profileId"] = syncRecordId(*profile)
+				data["profileName"] = helper.GetValueOfString(profile, "name")
 			}
 			// console.Log("TenantConfig.data", data)
 			// console.Log("TenantConfig.tenantConfig", tenantConfig)
@@ -87,9 +114,30 @@ func (y *YekongaData) GetTenantConfig(req *Request) *config.TenantConfig {
 			if err != nil {
 				return nil
 			}
+			config.ApplyDefaults()
 			return &config
 		}
 	}
 
 	return nil
+}
+
+// GetTenantByProfileId returns the id of the tenant the profile belongs to.
+// It is "" when there's no such profile or the profile has no tenant (every
+// user has such a personal profile).
+func (y *YekongaData) GetTenantByProfileId(id string) string {
+	if id == "" {
+		return ""
+	}
+
+	if _, ok := y.models[profileModelName]; !ok {
+		return ""
+	}
+
+	profile := y.ModelQuery(profileModelName).SkipTenant().SkipBeforeCommit().Where("id", id).FindOne(nil)
+	if helper.IsEmpty(profile) {
+		return ""
+	}
+
+	return helper.GetValueOfString(profile, TenantIDKey)
 }

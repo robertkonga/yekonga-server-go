@@ -62,6 +62,8 @@ func ConvertJSONArrayToDataArray(jsonData interface{}, headingColumns []string, 
 		flatKeys = append(flatKeys, "customFormValues")
 	}
 
+	// console.Log("=== flatKeys", flatKeys)
+
 	dataSize := len(records)
 	headingColumnsNames := []string{}
 	result := make([][]string, 0, dataSize)
@@ -282,6 +284,12 @@ func ConvertExcelToCSV(excelPath string) (string, error) {
 	}
 
 	return csvPath, nil
+}
+
+func Excel() *excelize.File {
+	f := excelize.NewFile()
+
+	return f
 }
 
 // Convert scientific notation to full number string

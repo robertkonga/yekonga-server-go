@@ -12,6 +12,7 @@ import (
 	"github.com/robertkonga/yekonga-server-go/helper/console"
 	"github.com/robertkonga/yekonga-server-go/helper/logger"
 	"github.com/robertkonga/yekonga-server-go/plugins/graphql"
+	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
 )
 
 type EmptyKey string
@@ -74,6 +75,10 @@ type GraphqlAutoBuild struct {
 	Schema              graphql.Schema
 	AuthSchema          graphql.Schema
 	mut                 sync.RWMutex
+
+	// Parsed and validated queries, one cache per schema (see graphql_cache.go).
+	documentCache     *lookupCache[*graphqlDocument]
+	authDocumentCache *lookupCache[*graphqlDocument]
 }
 
 type CustomGraphqlResolver func(p graphql.ResolveParams) (interface{}, error)
@@ -124,17 +129,13 @@ func (g *GraphqlAutoBuild) initialize() {
 	for k, v := range g.Database {
 		k = helper.ToCamelCase(helper.Singularize(k))
 
-		// if k == "AuthUserPermission" {
-		// 	console.Log(k, v.ParentKeys)
-		// 	console.Log(k, helper.ToJson(v.ParentFields))
-		// }
-
 		for ki, vi := range v.ParentFields {
 			var foreignKey string = vi.ForeignKey
 			var targetKey string = vi.PrimaryKey
 
 			if helper.IsNotEmpty(vi.Model) {
-				fieldConfig := g.getRelativeQueryField(ki, vi.Model.Name, true, foreignKey, targetKey)
+				parentAsChild := vi.Many
+				fieldConfig := g.getRelativeQueryField(ki, vi.Model.Name, !parentAsChild, foreignKey, targetKey)
 				g.QueryTypes[k].AddFieldConfig(ki, fieldConfig)
 
 				whereInputA := helper.ToCamelCase("where_" + k + "_input")
@@ -156,7 +157,6 @@ func (g *GraphqlAutoBuild) initialize() {
 				} else {
 					console.Error("ParentFields: dimensionWhereInput", dimensionWhereInput)
 				}
-
 			}
 		}
 
@@ -206,6 +206,10 @@ func (g *GraphqlAutoBuild) initialize() {
 
 	g.Schema = s
 	g.AuthSchema = sa
+
+	// Documents validated against the previous schemas may no longer be valid.
+	g.documentCache = newGraphqlDocumentCache()
+	g.authDocumentCache = newGraphqlDocumentCache()
 }
 
 func (g *GraphqlAutoBuild) initializeDefaultCustomQuery() {
@@ -216,7 +220,7 @@ func (g *GraphqlAutoBuild) initializeDefaultCustomQuery() {
 		options := helper.GetValueOfList(data, "options")
 		advancedOptions := helper.GetValueOfBoolean(data, "options")
 
-		console.Log("params.source", data)
+		// console.Log("params.source", data)
 		resultQuery := `
 		query{result:customFormValues{
 			userId,
@@ -433,6 +437,10 @@ func (g *GraphqlAutoBuild) getQuerySingleField(collection string, foreignKey str
 				return nil, nil
 			}
 
+			if isRelationField(&p, foreignKey) {
+				return g.resolveRelation(model, &p, foreignKey, targetKey, true)
+			}
+
 			data := model.FindOne(nil)
 
 			if helper.IsNotEmpty(data) {
@@ -488,6 +496,11 @@ func (g *GraphqlAutoBuild) getQueryMultipleField(collection string, foreignKey s
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
 			var model = g.yekonga.ModelQuery(name)
 			g.setModelParams(model, &p, foreignKey, targetKey, false)
+
+			if isRelationField(&p, foreignKey) {
+				return g.resolveRelation(model, &p, foreignKey, targetKey, false)
+			}
+
 			data := model.Find(nil)
 
 			g.loadRelatedData(data, model, &p, foreignKey, targetKey)
@@ -540,6 +553,12 @@ func (g *GraphqlAutoBuild) getQueryPaginationField(collection string, foreignKey
 			g.setModelParams(model, &p, foreignKey, targetKey, false)
 
 			data := model.Paginate(nil)
+			if data == nil {
+				// The read was refused (a permission, or a before-find
+				// trigger): an empty page, as a refused list is an empty list.
+				return emptyPage(model), nil
+			}
+
 			if d, ok := (*data)["data"]; ok {
 				if di, oki := d.(*[]datatype.DataMap); oki {
 					g.loadRelatedData(di, model, &p, foreignKey, targetKey)
@@ -697,6 +716,10 @@ func (g *GraphqlAutoBuild) getQueryCountField(collection string, foreignKey stri
 			},
 		},
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
+			// Per-call copies: the relation keys below are set per request, and
+			// writing the captured variables would leak them into other requests.
+			foreignKey, targetKey := foreignKey, targetKey
+
 			var parent datatype.DataMap
 			if pp, ok := p.Source.(graphql.ResolveParams); ok {
 				if helper.IsMap(pp.Source) {
@@ -761,6 +784,10 @@ func (g *GraphqlAutoBuild) getQuerySumField(collection string, foreignKey string
 			},
 		},
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
+			// Per-call copies: the relation keys below are set per request, and
+			// writing the captured variables would leak them into other requests.
+			foreignKey, targetKey := foreignKey, targetKey
+
 			var parent datatype.DataMap
 			if pp, ok := p.Source.(graphql.ResolveParams); ok {
 				if helper.IsMap(pp.Source) {
@@ -820,6 +847,10 @@ func (g *GraphqlAutoBuild) getQueryMaxField(collection string, foreignKey string
 			},
 		},
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
+			// Per-call copies: the relation keys below are set per request, and
+			// writing the captured variables would leak them into other requests.
+			foreignKey, targetKey := foreignKey, targetKey
+
 			var parent datatype.DataMap
 			if pp, ok := p.Source.(graphql.ResolveParams); ok {
 				if helper.IsMap(pp.Source) {
@@ -878,6 +909,10 @@ func (g *GraphqlAutoBuild) getQueryMinField(collection string, foreignKey string
 			},
 		},
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
+			// Per-call copies: the relation keys below are set per request, and
+			// writing the captured variables would leak them into other requests.
+			foreignKey, targetKey := foreignKey, targetKey
+
 			var parent datatype.DataMap
 			if pp, ok := p.Source.(graphql.ResolveParams); ok {
 				if helper.IsMap(pp.Source) {
@@ -936,6 +971,10 @@ func (g *GraphqlAutoBuild) getQueryAverageField(collection string, foreignKey st
 			},
 		},
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
+			// Per-call copies: the relation keys below are set per request, and
+			// writing the captured variables would leak them into other requests.
+			foreignKey, targetKey := foreignKey, targetKey
+
 			var parent datatype.DataMap
 			if pp, ok := p.Source.(graphql.ResolveParams); ok {
 				if helper.IsMap(pp.Source) {
@@ -1071,6 +1110,10 @@ func (g *GraphqlAutoBuild) getQueryGraphField(collection string, foreignKey stri
 		Description: fmt.Sprintf("Get %v", name),
 		Args:        argsParams,
 		Resolve: func(p graphql.ResolveParams) (interface{}, error) {
+			// Per-call copies: the relation keys below are set per request, and
+			// writing the captured variables would leak them into other requests.
+			foreignKey, targetKey := foreignKey, targetKey
+
 			var parent datatype.DataMap
 			if pp, ok := p.Source.(graphql.ResolveParams); ok {
 				if helper.IsMap(pp.Source) {
@@ -1140,13 +1183,16 @@ func (g *GraphqlAutoBuild) getMutationCreateField(collection string, foreignKey 
 
 			g.setModelParams(model, &p, foreignKey, targetKey, false)
 			created := model.Create(data)
+			// A record that wasn't made (refused, or failed) gets no children:
+			// they would be saved belonging to nothing.
+			wasCreated := helper.GetValueOf(created, "_id") != nil
 
 			for ki, vi := range model.Model.ChildrenFields {
 				var foreignKey string = vi.ForeignKey
 				var targetKey string = vi.PrimaryKey
 				childData := helper.GetValueOf(data, helper.ToVariable(ki))
 
-				if helper.IsNotEmpty(childData) {
+				if wasCreated && helper.IsNotEmpty(childData) {
 					if helper.IsArray(childData) {
 						childList := helper.ToList[interface{}](childData)
 
@@ -1159,7 +1205,7 @@ func (g *GraphqlAutoBuild) getMutationCreateField(collection string, foreignKey 
 						}
 
 						// console.Info("childList", childList)
-						childModel := vi.Model.Query()
+						childModel := vi.Model.Query().Authorize()
 						if ctx != nil {
 							childModel.SetRequestContext(ctx)
 						}
@@ -1174,6 +1220,8 @@ func (g *GraphqlAutoBuild) getMutationCreateField(collection string, foreignKey 
 				result["status"] = true
 				result["message"] = "Success"
 				result["data"] = helper.ToMap[interface{}](created)
+			} else {
+				result["message"] = failureMessage(model, created, "Fail")
 			}
 			// console.Success("create", result)
 
@@ -1217,6 +1265,21 @@ func (g *GraphqlAutoBuild) getMutationImportField(collection string, foreignKey 
 
 			g.setModelParams(model, &p, foreignKey, targetKey, false)
 			imported := model.Import(data, uniqueKeys)
+
+			// An import that was refused has no result to read: say why
+			// instead of answering with every field null.
+			if _, failed := imported.(error); failed || imported == nil {
+				return datatype.DataMap{
+					"status":   false,
+					"message":  failureMessage(model, imported, "FAIL"),
+					"imported": 0,
+					"updated":  0,
+					"ignored":  0,
+					"deleted":  0,
+					"data":     []interface{}{},
+				}, nil
+			}
+
 			savedData := helper.GetValueOf(imported, "data")
 
 			if helper.IsArray(savedData) {
@@ -1231,16 +1294,8 @@ func (g *GraphqlAutoBuild) getMutationImportField(collection string, foreignKey 
 						for _, v := range data {
 							if helper.IsMap(v) {
 								vMap := helper.ToDataMap(v)
-								match := true
 
-								for _, uk := range uniqueKeys {
-									if helper.GetValueOf(sdMap, uk) != helper.GetValueOf(vMap, uk) {
-										match = false
-										break
-									}
-								}
-
-								if match {
+								if importInputMatches(sdMap, vMap, uniqueKeys) {
 									childDataRaw = vMap
 									break
 								}
@@ -1266,7 +1321,7 @@ func (g *GraphqlAutoBuild) getMutationImportField(collection string, foreignKey 
 									}
 
 									// console.Info("Import.childList", childList)
-									childModel := vi.Model.Query()
+									childModel := vi.Model.Query().Authorize()
 									if ctx != nil {
 										childModel.SetRequestContext(ctx)
 									}
@@ -1283,6 +1338,38 @@ func (g *GraphqlAutoBuild) getMutationImportField(collection string, foreignKey 
 			return imported, nil
 		},
 	}
+}
+
+// importInputMatches reports whether saved (a record Import returned) came
+// from input, by comparing uniqueKeys, or the record id when there are none.
+// Without any key to compare there's no match: before, every record matched
+// the first input, which would attach its children to every imported parent.
+func importInputMatches(saved datatype.DataMap, input datatype.DataMap, uniqueKeys []string) bool {
+	keys := uniqueKeys
+	if len(keys) == 0 {
+		keys = []string{"id"}
+	}
+
+	for _, key := range keys {
+		want := helper.GetValueOf(input, key)
+		if want == nil && (key == "id" || key == "_id") {
+			want = helper.GetValueOf(input, "_id")
+			if want == nil {
+				want = helper.GetValueOf(input, "id")
+			}
+		}
+
+		if want == nil {
+			return false
+		}
+
+		// An ObjectID and its hex string are the same id.
+		if idString(helper.GetValueOf(saved, key)) != idString(want) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (g *GraphqlAutoBuild) getMutationUpdateField(collection string, foreignKey string, targetKey string) *graphql.Field {
@@ -1314,6 +1401,7 @@ func (g *GraphqlAutoBuild) getMutationUpdateField(collection string, foreignKey 
 			var model = g.yekonga.ModelQuery(name)
 			var result datatype.DataMap = make(datatype.DataMap)
 			g.setModelParams(model, &p, foreignKey, targetKey, false)
+			// console.Info("getMutationUpdateField.data", data)
 
 			result["success"] = false
 			result["status"] = false
@@ -1330,7 +1418,8 @@ func (g *GraphqlAutoBuild) getMutationUpdateField(collection string, foreignKey 
 				var targetKey string = vi.PrimaryKey
 				childData := helper.GetValueOf(data, helper.ToVariable(ki))
 
-				if helper.IsNotEmpty(childData) {
+				// As for a create: no children for a record that wasn't updated.
+				if id != nil && helper.IsNotEmpty(childData) {
 					if helper.IsArray(childData) {
 						childList := helper.ToList[interface{}](childData)
 
@@ -1342,7 +1431,7 @@ func (g *GraphqlAutoBuild) getMutationUpdateField(collection string, foreignKey 
 							}
 						}
 
-						childModel := vi.Model.Query()
+						childModel := vi.Model.Query().Authorize()
 						if ctx != nil {
 							childModel.SetRequestContext(ctx)
 						}
@@ -1356,8 +1445,9 @@ func (g *GraphqlAutoBuild) getMutationUpdateField(collection string, foreignKey 
 				result["status"] = true
 				result["message"] = "Success"
 				result["data"] = helper.ToMap[interface{}](updated)
+			} else {
+				result["message"] = failureMessage(model, updated, "Fail")
 			}
-
 			// console.Success("updated", result)
 
 			return result, nil
@@ -1393,7 +1483,8 @@ func (g *GraphqlAutoBuild) getMutationDeleteField(collection string, foreignKey 
 			result["status"] = false
 			result["message"] = "Fail"
 			result["data"] = nil
-			deleted := helper.ToMap[interface{}](model.Delete(nil))
+			outcome := model.Delete(nil)
+			deleted := helper.ToMap[interface{}](outcome)
 			deletedCount := helper.ToFloat(helper.GetValueOf(deleted, "DeletedCount"))
 
 			// console.Log("deletedCount", deletedCount)
@@ -1403,6 +1494,8 @@ func (g *GraphqlAutoBuild) getMutationDeleteField(collection string, foreignKey 
 				result["status"] = true
 				result["message"] = "Success"
 				result["data"] = nil
+			} else {
+				result["message"] = failureMessage(model, outcome, "Fail")
 			}
 
 			return result, nil
@@ -1852,8 +1945,8 @@ func (g *GraphqlAutoBuild) addOrderByInputType(collection string, model *DataMod
 }
 
 func (g *GraphqlAutoBuild) getQueryField(name string, field *DataModelField) *graphql.Field {
-
-	scalar := graphql.String
+	var scalar graphql.Output
+	scalar = graphql.String
 
 	_v := field.Kind
 
@@ -1876,6 +1969,13 @@ func (g *GraphqlAutoBuild) getQueryField(name string, field *DataModelField) *gr
 		scalar = ScalarAnyType
 	case DataModelArray:
 		scalar = ScalarArrayType
+	}
+
+	if field.IsArray {
+		if _v == DataModelID {
+			scalar = graphql.NewList(ScalarIDType)
+			// scalar = ScalarArrayType
+		}
 	}
 
 	f := &graphql.Field{
@@ -1899,8 +1999,8 @@ func (g *GraphqlAutoBuild) getRelativeQueryField(fieldName string, modelName str
 }
 
 func (g *GraphqlAutoBuild) getInputField(name string, field *DataModelField) *graphql.InputObjectFieldConfig {
-
-	scalar := graphql.String
+	var scalar graphql.Input
+	scalar = graphql.String
 
 	_v := field.Kind
 
@@ -1923,6 +2023,13 @@ func (g *GraphqlAutoBuild) getInputField(name string, field *DataModelField) *gr
 		scalar = ScalarAnyType
 	case DataModelArray:
 		scalar = ScalarArrayType
+	}
+
+	if field.IsArray {
+		if _v == DataModelID {
+			scalar = graphql.NewList(ScalarIDType)
+			// scalar = ScalarArrayType
+		}
 	}
 
 	var f *graphql.InputObjectFieldConfig
@@ -2077,6 +2184,10 @@ func (g *GraphqlAutoBuild) getWhereInputField(collection string, name string, fi
 		scalar = ScalarArrayType
 	}
 
+	if field.IsArray {
+		scalar = ScalarArrayType
+	}
+
 	operations := [...]string{
 		"equalTo",
 		"notEqualTo",
@@ -2142,6 +2253,9 @@ func (g *GraphqlAutoBuild) setModelParams(model *DataModelQuery, p *graphql.Reso
 		model.RequestContext = ctx
 	}
 
+	// A query the client asked for: checked against its user's permissions.
+	model.authorize = true
+
 	if model.QueryContext.Params == nil {
 		model.QueryContext.Params = make(map[string]interface{})
 	}
@@ -2167,6 +2281,7 @@ func (g *GraphqlAutoBuild) setModelParams(model *DataModelQuery, p *graphql.Reso
 
 			if helper.Contains(model.Model.ParentKeys, foreignKey) {
 				model.Where(foreignKey, localParent[targetKey])
+
 				if isParent {
 					model.Where(targetKey, localParent[foreignKey])
 				} else {
@@ -2174,6 +2289,9 @@ func (g *GraphqlAutoBuild) setModelParams(model *DataModelQuery, p *graphql.Reso
 				}
 			} else {
 				if helper.IsEmpty(localParent[foreignKey]) {
+					// The parent row has nothing to link on, so the relation is empty.
+					// Callers that don't check the result must not get unfiltered records.
+					model.Where("_id", nil)
 					return false
 				}
 				model.Where(targetKey, localParent[foreignKey])
@@ -2229,10 +2347,20 @@ func (g *GraphqlAutoBuild) setModelParams(model *DataModelQuery, p *graphql.Reso
 				}
 			} else {
 				if helper.IsEmpty(localParent[foreignKey]) {
+					// The parent row has nothing to link on, so the relation is empty.
+					// Callers that don't check the result must not get unfiltered records.
+					model.Where("_id", nil)
 					return false
 				}
-
-				model.Where(targetKey, localParent[foreignKey])
+				if helper.IsArray(localParent[foreignKey]) {
+					list := helper.ToList[bson.ObjectID](localParent[foreignKey])
+					// console.Error("localParent[foreignKey]", targetKey, helper.TypeOf(list[0]), list[0])
+					model.Where(targetKey, datatype.DataMap{
+						"in": list,
+					})
+				} else {
+					model.Where(targetKey, localParent[foreignKey])
+				}
 			}
 		}
 	}
@@ -2284,89 +2412,53 @@ func (g *GraphqlAutoBuild) setModelParams(model *DataModelQuery, p *graphql.Reso
 }
 
 func (g *GraphqlAutoBuild) loadRelatedData(data *[]datatype.DataMap, model *DataModelQuery, p *graphql.ResolveParams, foreignKey string, targetKey string) {
-	ctx, _ := p.Context.Value(RequestContextKey).(*RequestContext)
-
 	for i, d := range *data {
 		dataMap := g.formateOutputData(model, d, foreignKey, targetKey)
 		dataMap["_params"] = p.Args
 		(*data)[i] = dataMap
 	}
-
-	for level, keys := range ctx.QuerySelectors {
-		fmt.Sprintf("level: %v, len(keys): %v, == %v", level, len(keys), keys)
-		// console.Log("level: %v, len(keys): %v, == %v", level, len(keys), keys)
-
-		// 	if len(keys) > 0 {
-		// 		selects := []string{}
-		// 		related := []string{}
-		// 		for _, key := range keys {
-		// 			if strings.HasPrefix(key, "_c_") {
-		// 				related = append(related, key[3:])
-		// 			} else if strings.HasPrefix(key, "_p_") {
-
-		// 			} else {
-		// 				selects = append(selects, key)
-		// 			}
-		// 		}
-
-		// 		if len(related) > 0 {
-		// 			relatedData := datatype.DataMap{}
-		// 			for _, k := range related {
-		// 				relatedModel := helper.ToCamelCase(helper.Singularize(k))
-		// 				// console.Log("ChildrenFields", relatedModel)
-
-		// 				if f, exists := model.Model.ChildrenFields[k]; exists {
-		// 					ids := helper.GetList(*data, f.ForeignKey)
-		// 					console.Log("ChildrenFields", f.ForeignKey, ids)
-		// 					children := g.yekonga.ModelQuery(relatedModel).WhereAll(datatype.DataMap{f.ForeignKey: map[string]interface{}{"in": ids}}).Find(nil)
-		// 					console.Log("relatedModel=========", len(*children))
-		// 					relatedData[k] = children
-		// 				} else if f, exists := model.Model.ParentFields[k]; exists {
-		// 					ids := helper.GetList(*data, f.ForeignKey)
-		// 					console.Log("ParentFields", f.ForeignKey, ids)
-		// 					// var model = g.yekonga.ModelQuery(relatedModel).Where(f.ForeignKey, ids).FindOne(nil)
-		// 				}
-
-		// 			}
-		// 		}
-
-		// 		fmt.Sprintf("level: %v, selected: %v, related: %v \n\n", level, selects, related)
-		// 	}
-	}
-
-	// console.Success("Reverse", ctx.QuerySelectors)
-
 }
 
 func (g *GraphqlAutoBuild) formateOutputData(model *DataModelQuery, data interface{}, foreignKey string, targetKey string) map[string]interface{} {
 	output := map[string]interface{}{}
 
-	if helper.IsNotEmpty(data) && helper.IsMap(data) {
-		localData := helper.ToDataMap(data)
-		// console.Log(helper.TypeOf(localData))
-		for k, v := range localData {
-			if helper.Contains(model.Model.Protected, k) {
-				output[k] = "--protected--"
+	var localData map[string]interface{}
+	switch d := data.(type) {
+	case datatype.DataMap:
+		localData = d
+	case map[string]interface{}:
+		localData = d
+	default:
+		if helper.IsNotEmpty(data) && helper.IsMap(data) {
+			localData = helper.ToDataMap(data)
+		}
+	}
+
+	// Worked out on first use rather than per file field: it parses a URL.
+	domain, domainKnown := "", false
+	originDomain := func() string {
+		if !domainKnown {
+			if model.RequestContext != nil && model.RequestContext.Client != nil {
+				domain = model.RequestContext.Client.OriginDomain()
+			}
+			domainKnown = true
+		}
+		return domain
+	}
+
+	for k, v := range localData {
+		if helper.Contains(model.Model.Protected, k) {
+			output[k] = "--protected--"
+		} else {
+			output[k] = v
+		}
+
+		if helper.Contains(model.Model.FileFields, k) {
+			if vi, ok := v.(string); ok && vi != "" {
+				output[k] = helper.GetBaseUrl(vi, originDomain())
 			} else {
-				output[k] = v
+				output[k] = helper.GetBaseUrl("placeholder.jpg", originDomain())
 			}
-
-			if helper.Contains(model.Model.FileFields, k) {
-				if vi, ok := v.(string); ok && helper.IsNotEmpty(v) {
-					if helper.IsNotEmpty(model.RequestContext) {
-						output[k] = helper.GetBaseUrl(vi, model.RequestContext.Client.OriginDomain())
-					} else {
-						output[k] = helper.GetBaseUrl(vi, "")
-					}
-				} else {
-					if helper.IsNotEmpty(model.RequestContext) {
-						output[k] = helper.GetBaseUrl("placeholder.jpg", model.RequestContext.Client.OriginDomain())
-					} else {
-						output[k] = helper.GetBaseUrl("placeholder.jpg", "")
-					}
-				}
-			}
-
 		}
 	}
 

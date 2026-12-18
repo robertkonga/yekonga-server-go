@@ -3,8 +3,10 @@ package yekonga
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/robertkonga/yekonga-server-go/config"
 	"github.com/robertkonga/yekonga-server-go/datatype"
@@ -13,6 +15,7 @@ import (
 	localDB "github.com/robertkonga/yekonga-server-go/plugins/database/db"
 	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo"
 	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo/options"
+	"github.com/robertkonga/yekonga-server-go/plugins/mysql"
 )
 
 var graphqlOperations = []string{
@@ -66,6 +69,7 @@ type dataModelQueryStructure interface {
 
 type DatabaseConnections struct {
 	config        *config.YekongaConfig
+	settings      config.DatabaseSettings
 	appPath       string
 	mongodbClient *mongo.Client
 	localClient   *localDB.DB
@@ -74,19 +78,67 @@ type DatabaseConnections struct {
 }
 
 func NewDatabaseConnections(config *config.YekongaConfig) *DatabaseConnections {
+	return newDatabaseConnections(config, config.Database)
+}
+
+// newDatabaseConnections connects to settings' database instead of the
+// config's.
+func newDatabaseConnections(config *config.YekongaConfig, settings config.DatabaseSettings) *DatabaseConnections {
 	dc := &DatabaseConnections{
-		config: config,
+		config:   config,
+		settings: settings,
 	}
 
 	return dc
 }
 
+// databaseConnectionKey identifies the connection settings need; settings
+// with the same key share one connection.
+func databaseConnectionKey(cfg *config.YekongaConfig, settings config.DatabaseSettings) string {
+	switch settings.Kind {
+	case config.DBTypeMongodb:
+		// One client serves every database on the server.
+		settings.DatabaseName = ""
+	case config.DBTypeMysql, config.DBTypeSql:
+	default:
+		return "local:" + localDatabaseDirectory(cfg, settings)
+	}
+
+	key, _ := json.Marshal(settings)
+
+	return string(key)
+}
+
+// localDatabaseDirectory is the directory of a local database: "database"
+// for the config's database, "database_<name>" for any other.
+func localDatabaseDirectory(cfg *config.YekongaConfig, settings config.DatabaseSettings) string {
+	if settings.DatabaseName == "" || settings.DatabaseName == cfg.Database.DatabaseName {
+		return "database"
+	}
+
+	return "database_" + helper.ToSlug(settings.DatabaseName)
+}
+
+// databaseConnection is the connection for settings, created on first use.
+// Called while the server is being set up, before any request.
+func (y *YekongaData) databaseConnection(settings config.DatabaseSettings) *DatabaseConnections {
+	key := databaseConnectionKey(y.Config, settings)
+	if dc, ok := y.dbConnects[key]; ok {
+		return dc
+	}
+
+	dc := newDatabaseConnections(y.Config, settings)
+	y.dbConnects[key] = dc
+
+	return dc
+}
+
 func (dc *DatabaseConnections) connect() {
-	if dc.config.Database.Kind == config.DBTypeMongodb {
+	if dc.settings.Kind == config.DBTypeMongodb {
 		dc.mongodbConnect()
-	} else if dc.config.Database.Kind == config.DBTypeMysql {
+	} else if dc.settings.Kind == config.DBTypeMysql {
 		dc.mysqlConnect()
-	} else if dc.config.Database.Kind == config.DBTypeSql {
+	} else if dc.settings.Kind == config.DBTypeSql {
 		dc.sqlConnect()
 	} else {
 		dc.localConnect()
@@ -95,11 +147,11 @@ func (dc *DatabaseConnections) connect() {
 }
 
 func (dc *DatabaseConnections) close() {
-	if dc.config.Database.Kind == config.DBTypeMongodb {
+	if dc.settings.Kind == config.DBTypeMongodb {
 		dc.mongodbClose()
-	} else if dc.config.Database.Kind == config.DBTypeMysql {
+	} else if dc.settings.Kind == config.DBTypeMysql {
 		dc.mysqlClose()
-	} else if dc.config.Database.Kind == config.DBTypeSql {
+	} else if dc.settings.Kind == config.DBTypeSql {
 		dc.sqlClose()
 	} else {
 		dc.localClose()
@@ -110,39 +162,60 @@ func (dc *DatabaseConnections) close() {
 func (dc *DatabaseConnections) mongodbConnect() {
 	// // Set MongoDB URI
 	srv := ""
-	if dc.config.Database.Srv {
+	if dc.settings.Srv {
 		srv = "+srv"
 	}
 
 	connectionUrl := ""
-	if helper.IsEmpty(dc.config.Database.Port) || string(dc.config.Database.Port) == "80" {
+	if helper.IsEmpty(dc.settings.Port) || string(dc.settings.Port) == "80" {
 		connectionUrl = fmt.Sprintf(
 			"mongodb%s://%v",
 			srv,
-			dc.config.Database.Host,
+			dc.settings.Host,
 		)
 	} else {
 		connectionUrl = fmt.Sprintf(
 			"mongodb%s://%v:%v",
 			srv,
-			dc.config.Database.Host,
-			dc.config.Database.Port,
+			dc.settings.Host,
+			dc.settings.Port,
 		)
 	}
 
 	// logger.Info("connectionUrl", connectionUrl)
 	clientOptions := options.Client().ApplyURI(connectionUrl)
 
-	if dc.config.Database.Username != nil {
-		// logger.Error(dc.config.Database)
+	db := dc.settings
+	if db.MaxPoolSize > 0 {
+		clientOptions.SetMaxPoolSize(uint64(db.MaxPoolSize))
+	}
+	if db.MinPoolSize > 0 {
+		clientOptions.SetMinPoolSize(uint64(db.MinPoolSize))
+	}
+	if db.MaxConnIdleTimeSeconds > 0 {
+		clientOptions.SetMaxConnIdleTime(time.Duration(db.MaxConnIdleTimeSeconds) * time.Second)
+	}
+	if db.ConnectTimeoutSeconds > 0 {
+		clientOptions.SetConnectTimeout(time.Duration(db.ConnectTimeoutSeconds) * time.Second)
+	}
+	if db.ServerSelectionTimeoutSeconds > 0 {
+		clientOptions.SetServerSelectionTimeout(time.Duration(db.ServerSelectionTimeoutSeconds) * time.Second)
+	}
+	if db.QueryTimeoutSeconds > 0 {
+		// Applies to every operation whose context has no deadline of its own.
+		clientOptions.SetTimeout(time.Duration(db.QueryTimeoutSeconds) * time.Second)
+	}
+
+	if helper.IsNotEmpty(dc.settings.Username) {
+		// logger.Error(dc.settings)
 		var username string
 		var password string
 
-		if v, ok := dc.config.Database.Username.(string); ok {
+		if v, ok := dc.settings.Username.(string); ok {
 			username = v
 		}
 
-		if v, ok := dc.config.Database.Password.(string); ok {
+		if v, ok := dc.settings.Password.(string); ok {
 			password = v
 		}
 
@@ -166,7 +239,7 @@ func (dc *DatabaseConnections) mongodbConnect() {
 }
 
 func (dc *DatabaseConnections) localConnect() {
-	dbPath := dc.appPath + string(os.PathSeparator) + "database"
+	dbPath := dc.appPath + string(os.PathSeparator) + localDatabaseDirectory(dc.config, dc.settings)
 	client, err := localDB.OpenDB(dbPath)
 
 	if err != nil {
@@ -179,9 +252,72 @@ func (dc *DatabaseConnections) localConnect() {
 }
 
 func (dc *DatabaseConnections) mysqlConnect() {
+	dc.mysqlClient = dc.openSQL("MySQL")
 }
 
 func (dc *DatabaseConnections) sqlConnect() {
+	dc.sqlClient = dc.openSQL("SQL")
+}
+
+// openSQL opens a pool to a MySQL-compatible server; both SQL backends write
+// MySQL syntax. Pool settings reuse the database.* options the MongoDB
+// connection uses.
+func (dc *DatabaseConnections) openSQL(label string) *sql.DB {
+	db := dc.settings
+
+	port := string(db.Port)
+	if port == "" {
+		port = "3306"
+	}
+
+	cfg := mysql.NewConfig()
+	cfg.Net = "tcp"
+	cfg.Addr = db.Host + ":" + port
+	cfg.DBName = db.DatabaseName
+	cfg.ParseTime = true
+	// Arguments are escaped client-side instead of preparing each statement,
+	// which would cost an extra round trip per query.
+	cfg.InterpolateParams = true
+	if v, ok := db.Username.(string); ok && helper.IsNotEmpty(v) {
+		cfg.User = v
+	}
+	if v, ok := db.Password.(string); ok && helper.IsNotEmpty(v) {
+		cfg.Passwd = v
+	}
+
+	client, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		logger.Error("Could not connect to "+label, err)
+		return nil
+	}
+
+	if db.MaxPoolSize > 0 {
+		client.SetMaxOpenConns(db.MaxPoolSize)
+	}
+	if db.MinPoolSize > 0 {
+		client.SetMaxIdleConns(db.MinPoolSize)
+	}
+	if db.MaxConnIdleTimeSeconds > 0 {
+		client.SetConnMaxIdleTime(time.Duration(db.MaxConnIdleTimeSeconds) * time.Second)
+	}
+
+	timeout := 10 * time.Second
+	if db.ConnectTimeoutSeconds > 0 {
+		timeout = time.Duration(db.ConnectTimeoutSeconds) * time.Second
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// sql.Open doesn't connect; check the server is reachable now rather
+	// than on the first query. The pool keeps retrying either way.
+	if err := client.PingContext(ctx); err != nil {
+		logger.Error("Could not connect to "+label, err)
+	} else {
+		logger.Success("Connected to " + label + "!")
+	}
+
+	return client
 }
 
 func (dc *DatabaseConnections) mongodbClose() {
@@ -194,7 +330,13 @@ func (dc *DatabaseConnections) localClose() {
 }
 
 func (dc *DatabaseConnections) mysqlClose() {
+	if dc.mysqlClient != nil {
+		dc.mysqlClient.Close()
+	}
 }
 
 func (dc *DatabaseConnections) sqlClose() {
+	if dc.sqlClient != nil {
+		dc.sqlClient.Close()
+	}
 }

@@ -1,10 +1,10 @@
 package yekonga
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -14,7 +14,6 @@ import (
 	"github.com/robertkonga/yekonga-server-go/helper"
 	"github.com/robertkonga/yekonga-server-go/helper/jwt"
 	"github.com/robertkonga/yekonga-server-go/helper/logger"
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql"
 	"github.com/robertkonga/yekonga-server-go/plugins/graphql/gqlerrors"
 )
 
@@ -81,6 +80,8 @@ func (y *YekongaData) initialize() {
 	}
 
 	y.initializerSocketRoutes()
+	y.initializePaymentRoutes()
+	y.initializeSyncRoutes()
 
 	for _, public := range y.Config.Public {
 		if strings.HasPrefix(public, "/") {
@@ -109,7 +110,7 @@ func (y *YekongaData) initialize() {
 				PathPrefix:  y.AppendBaseUrl("/"), // Access files at /public URL path
 				IndexFile:   "index.html",         // Default index file
 				Extensions:  DefaultExtensions[:],
-				CacheMaxAge: 86400, // Cache for 24 hours
+				CacheMaxAge: 2592000, // Cache for 30 days hours
 			})
 
 			if err != nil {
@@ -169,17 +170,14 @@ func (y *YekongaData) initialize() {
 				}
 			}
 
-			// requestQueryMap := helper.ToMap[interface{}](graphql.Parser(requestQuery))
-			// querySelectors := helper.ExtractGraphqlQuery(requestQueryMap, 0)
-			// graphqlContext.QuerySelectors = querySelectors
-			currentContext := context.WithValue(req.HttpRequest.Context(), RequestContextKey, &graphqlContext)
-
-			result := graphql.Do(graphql.Params{
-				Schema:         y.graphqlBuild.AuthSchema,
+			result := executeGraphql(graphqlExecution{
+				Schema:         &y.graphqlBuild.AuthSchema,
+				Cache:          y.graphqlBuild.authDocumentCache,
 				RequestString:  requestQuery,
-				Context:        currentContext,
-				VariableValues: variableValues,
 				OperationName:  operationName,
+				VariableValues: variableValues,
+				Context:        &graphqlContext,
+				Parent:         req.HttpRequest.Context(),
 			})
 
 			if len(result.Errors) > 0 {
@@ -235,19 +233,17 @@ func (y *YekongaData) initialize() {
 			}
 		}
 
-		requestQueryMap := helper.ToMap[interface{}](graphql.Parser(requestQuery))
-		querySelectors := helper.ExtractGraphqlQuery(requestQueryMap, 0)
-		graphqlContext.QuerySelectors = querySelectors
-		currentContext := context.WithValue(req.HttpRequest.Context(), RequestContextKey, &graphqlContext)
-
 		// start := time.Now()
-		result := graphql.Do(graphql.Params{
-			Schema:         y.graphqlBuild.Schema,
+		result := executeGraphql(graphqlExecution{
+			Schema:         &y.graphqlBuild.Schema,
+			Cache:          y.graphqlBuild.documentCache,
 			RequestString:  requestQuery,
-			Context:        currentContext,
-			VariableValues: variableValues,
 			OperationName:  operationName,
+			VariableValues: variableValues,
 			RootObject:     make(map[string]interface{}),
+			Context:        &graphqlContext,
+			Parent:         req.HttpRequest.Context(),
+			WithSelectors:  true,
 		})
 
 		if len(result.Errors) > 0 {
@@ -394,9 +390,13 @@ func (y *YekongaData) refreshTokenProcess(req *Request, res *Response, refreshTo
 					tenantId := helper.GetValueOfString(data, "tenantId")
 					profileId := helper.GetValueOfString(data, "profileId")
 					adminId := helper.GetValueOfString(data, "adminId")
-					permissions := y.GetUserPermission(tenantId, userId, moduleName)
 
 					if tokenDomain == domain {
+						// The session stays on its profile for as long as the
+						// user still has it.
+						profileId = y.keptProfileId(req, userId, profileId)
+						permissions := y.GetUserPermissionFor(tenantId, profileId, userId, moduleName)
+
 						accessTokenExpireTime := y.Config.AccessTokenExpireTime
 						if accessTokenExpireTime <= 0 {
 							accessTokenExpireTime = 15 // default 15 minutes
@@ -414,8 +414,10 @@ func (y *YekongaData) refreshTokenProcess(req *Request, res *Response, refreshTo
 							Email:        helper.GetValueOfString(data, "email"),
 							Whatsapp:     helper.GetValueOfString(data, "whatsapp"),
 							ModuleName:   moduleName,
+							TenantOwner:  y.isTenantOwner(tenantId, userId),
+							ProfileOwner: y.isProfileOwner(profileId, userId),
 							Roles:        make([]string, 0),
-							Permissions:  permissions,
+							Permissions:  tokenPermissions(permissions),
 							ExpiresAt:    today.Add(time.Minute * accessTokenExpireTime),
 						}
 
@@ -465,77 +467,142 @@ func NewDatabaseStructureFile(file string, config *config.YekongaConfig) *Databa
 	}
 
 	structure := generateExtraDatabaseStructure(file)
-	databaseStructure := NewDatabaseStructure(structure, config)
+	databaseStructure := NewDatabaseStructure(structure, config, false)
 
 	return databaseStructure
 }
 
-func NewDatabaseStructure(extraDatabaseStructure DatabaseStructure, config *config.YekongaConfig) *DatabaseStructure {
-	var databaseAuthStructure = DefaultAuthDatabaseStructure
-	var databaseTenantStructure = DefaultTenantDatabaseStructure
-	var databaseBillingStructure = DefaultBillingDatabaseStructure
-	var databaseTenantCatchStructure = DefaultTenantCatchDatabaseStructure
-	var databaseStructure = DefaultExtraDatabaseStructure
+// Groups of collections: the built-in ones, and "app" for the app's own
+// (database.json). With config databasePrefix set each group is stored in its
+// own database, <databasePrefix>_<group>.
+const (
+	authDatabaseGroup        = "authorizations"
+	tenantDatabaseGroup      = "tenants"
+	tenantCatchDatabaseGroup = "tenant_catches"
+	billingDatabaseGroup     = "billing"
+	paymentDatabaseGroup     = "payments"
+	extraDatabaseGroup       = "extra"
+	syncDatabaseGroup        = "sync"
+	appDatabaseGroup         = "app"
+)
 
-	if config.IsAuthorizationServer {
-		for k, v := range databaseAuthStructure {
+func NewDatabaseStructure(extraDatabaseStructure DatabaseStructure, config *config.YekongaConfig, isMultipleDatabases bool) *DatabaseStructure {
+	databaseStructure, _ := newDatabaseStructure(extraDatabaseStructure, config, isMultipleDatabases)
+
+	return databaseStructure
+}
+
+// newDatabaseStructure is NewDatabaseStructure that also returns the group of
+// each built-in collection in the result.
+func newDatabaseStructure(extraDatabaseStructure DatabaseStructure, config *config.YekongaConfig, isMultipleDatabases bool) (*DatabaseStructure, map[string]string) {
+	groups := map[string]string{}
+	// Built on a copy: the Default* structures are package-level and must not
+	// pick up this app's collections (e.g. when a process builds two servers).
+	var databaseStructure = make(DatabaseStructure, len(DefaultExtraDatabaseStructure))
+	for k, v := range DefaultExtraDatabaseStructure {
+		databaseStructure[k] = databaseCollectionFieldConfigsFromMap(v)
+		groups[k] = extraDatabaseGroup
+	}
+
+	addDefaults := func(group string, defaults DatabaseStructure) {
+		for k, v := range defaults {
 			k = helper.ToCamelCase(helper.Pluralize(k))
 			if existing, ok := databaseStructure[k]; ok {
 				mergeExtraCollectionFields(existing, extraDatabaseStructure[k])
 			} else {
-				databaseStructure[k] = v
+				databaseStructure[k] = databaseCollectionFieldConfigsFromMap(v)
+				groups[k] = group
 			}
 		}
+	}
+
+	if config.IsAuthorizationServer {
+		addDefaults(authDatabaseGroup, DefaultAuthDatabaseStructure)
 	}
 
 	if config.HasTenantCatch {
-		for k, v := range databaseTenantCatchStructure {
-			k = helper.ToCamelCase(helper.Pluralize(k))
-			if existing, ok := databaseStructure[k]; ok {
-				mergeExtraCollectionFields(existing, extraDatabaseStructure[k])
-			} else {
-				databaseStructure[k] = v
-			}
-		}
+		addDefaults(tenantCatchDatabaseGroup, DefaultTenantCatchDatabaseStructure)
 	}
 
 	if config.HasTenant {
-		for k, v := range databaseTenantStructure {
-			k = helper.ToCamelCase(helper.Pluralize(k))
-			if existing, ok := databaseStructure[k]; ok {
-				mergeExtraCollectionFields(existing, extraDatabaseStructure[k])
-			} else {
-				databaseStructure[k] = v
-			}
+		addDefaults(tenantDatabaseGroup, DefaultTenantDatabaseStructure)
+
+		if config.HasTenantProfile {
+			addDefaults(tenantDatabaseGroup, DefaultTenantProfileDatabaseStructure)
 		}
 
 		if config.HasTenantBilling {
-			for k, v := range databaseBillingStructure {
-				k = helper.ToCamelCase(helper.Pluralize(k))
-				if existing, ok := databaseStructure[k]; ok {
-					mergeExtraCollectionFields(existing, extraDatabaseStructure[k])
-				} else {
-					databaseStructure[k] = v
-				}
-			}
+			addDefaults(billingDatabaseGroup, DefaultBillingDatabaseStructure)
+			addDefaults(paymentDatabaseGroup, DefaultPaymentDatabaseStructure)
 		}
 	}
 
+	if (!config.HasTenant || (config.HasTenant && !config.HasTenantBilling)) && config.HasPaymentModule {
+		addDefaults(paymentDatabaseGroup, DefaultPaymentDatabaseStructure)
+	}
+
+	if config.Sync.Enabled {
+		addDefaults(syncDatabaseGroup, DefaultSyncDatabaseStructure)
+	}
+
+	// The app's own collections; fields added to a built-in one leave it in
+	// its group.
 	for k, v := range extraDatabaseStructure {
 		k = helper.ToCamelCase(helper.Pluralize(k))
 		if existing, ok := databaseStructure[k]; ok {
 			mergeExtraCollectionFields(existing, v)
 		} else {
 			databaseStructure[k] = databaseCollectionFieldConfigsFromMap(v)
+			groups[k] = appDatabaseGroup
 		}
 	}
 
-	return &databaseStructure
+	return &databaseStructure, groups
+}
 
+// NewMultipleDatabaseStructureFile reads a database structure file holding a
+// list of entries instead of one structure:
+//
+//	[
+//	  {"collections": {...}},
+//	  {"databaseName": "reports", "collections": {...}},
+//	  {"databaseSetting": {"kind": "mysql", "host": "...", ...}, "collections": {...}}
+//	]
+//
+// Each entry's collections use the same shape as a single database.json.
+func NewMultipleDatabaseStructureFile(file string) MultipleDatabaseStructure {
+	if !helper.FileExists(file) {
+		file = helper.GetPath(file)
+	}
+
+	var entries []struct {
+		DatabaseName    string                                       `json:"databaseName"`
+		DatabaseSetting config.DatabaseSettings                      `json:"databaseSetting"`
+		Collections     map[string]map[string]map[string]interface{} `json:"collections"`
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		fmt.Println(err)
+	}
+
+	if err := json.Unmarshal(data, &entries); err != nil {
+		fmt.Println(err)
+	}
+
+	structures := make(MultipleDatabaseStructure, 0, len(entries))
+	for _, entry := range entries {
+		structures = append(structures, DatabaseStructureConnection{
+			DatabaseName:    entry.DatabaseName,
+			DatabaseSetting: entry.DatabaseSetting,
+			Collections:     databaseStructureFromMap(entry.Collections),
+		})
+	}
+
+	return structures
 }
 
 func generateExtraDatabaseStructure(file string) DatabaseStructure {
-	structure := DatabaseStructure{}
 	var extraDatabaseStructure map[string]map[string]map[string]interface{}
 	data, err := helper.LoadJSONFile(file)
 
@@ -544,6 +611,14 @@ func generateExtraDatabaseStructure(file string) DatabaseStructure {
 	}
 
 	json.Unmarshal(helper.ToByte(data), &extraDatabaseStructure)
+
+	return databaseStructureFromMap(extraDatabaseStructure)
+}
+
+// databaseStructureFromMap builds a DatabaseStructure from the raw JSON shape
+// of a database structure file.
+func databaseStructureFromMap(extraDatabaseStructure map[string]map[string]map[string]interface{}) DatabaseStructure {
+	structure := DatabaseStructure{}
 
 	for collection, fields := range extraDatabaseStructure {
 		fieldConfigs := make(map[string]CollectionFieldConfig, len(fields))

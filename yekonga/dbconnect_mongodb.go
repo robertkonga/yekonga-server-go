@@ -24,30 +24,38 @@ type mongodbConnection struct {
 	ctx    *context.Context
 	mut    sync.RWMutex
 	client *mongo.Client
-}
-
-func newMongodbInstance(con *mongodbConnection) mongodbConnection {
-	return mongodbConnection{
-		ctx:    con.ctx,
-		client: con.client,
-		query: &DataModelQuery{
-			Model:            con.query.Model,
-			RequestContext:   con.query.RequestContext,
-			QueryContext:     con.query.QueryContext,
-			isAdmin:          con.query.isAdmin,
-			skipBeforeCommit: con.query.skipBeforeCommit,
-		},
-	}
+	filter *datatype.DataMap // built once by where(); a connection serves a single query
 }
 
 func (con *mongodbConnection) collection() *mongo.Collection {
-
 	// Get collection
-	collection := con.client.
-		Database(con.query.Model.Config.Database.DatabaseName).
-		Collection(con.query.Model.Collection)
+	db := con.client.Database(con.query.Model.DatabaseSetting.DatabaseName)
 
-	return collection
+	if helper.IsNotEmpty(db) {
+		collection := db.Collection(con.query.Model.Collection)
+
+		return collection
+	}
+
+	logger.Error("mongodbConnection <*mongo.Database> is nil")
+	return &mongo.Collection{}
+}
+
+// readCtx is the context for reads: cancelled if the request's client
+// disconnects (see Request.DatabaseContext).
+func (con *mongodbConnection) readCtx() context.Context {
+	if con.ctx == nil || *con.ctx == nil {
+		return context.Background()
+	}
+
+	return *con.ctx
+}
+
+// writeCtx is the context for writes and cursor cleanup. It ignores the
+// client disconnecting, so a handler's writes aren't cut off half-way; the
+// configured query timeout still applies.
+func (con *mongodbConnection) writeCtx() context.Context {
+	return context.WithoutCancel(con.readCtx())
 }
 
 func (con *mongodbConnection) findOne() *datatype.DataMap {
@@ -59,11 +67,13 @@ func (con *mongodbConnection) findOne() *datatype.DataMap {
 	}
 	localWhere := con.where()
 
-	// if con.query.Model.Name == "Certificate" {
-	// 	console.Log("mongodbConnection.findOne", "Cursor: %v", localWhere)
+	// if con.query.Model.Name == "Event" {
+	// 	test := helper.GetValueOf(localWhere, "_id.$eq")
+	// 	console.Log("mongodbConnection.findOne", "Cursor:", helper.TypeOf(test), localWhere)
 	// }
 
-	res := con.collection().FindOne(context.TODO(), localWhere, opts)
+	res := con.collection().FindOne(con.readCtx(), localWhere, opts)
+
 	err := res.Decode(&result)
 	if err != nil {
 		// logger.Error("mongodbConnection.findOne", err.Error())
@@ -113,12 +123,11 @@ func (con *mongodbConnection) find() *[]datatype.DataMap {
 
 		// console.Log("mongodbConnection.find", "Pipeline: %v", pipeline)
 
-		cursor, err = con.collection().Aggregate(context.TODO(), pipeline, opts)
+		cursor, err = con.collection().Aggregate(con.readCtx(), pipeline, opts)
 		if err != nil {
 			logger.Error("mongodbConnection.find 0", err.Error())
 		}
 	} else {
-
 		// Find with limit and skip
 		opts := options.Find()
 
@@ -134,16 +143,17 @@ func (con *mongodbConnection) find() *[]datatype.DataMap {
 			opts = opts.SetSort(con.orderBy())
 		}
 
-		cursor, err = con.collection().Find(context.TODO(), con.where(), opts)
+		cursor, err = con.collection().Find(con.readCtx(), con.where(), opts)
 	}
 
 	if err != nil {
 		logger.Error("mongodbConnection.find", err.Error())
+		return &[]datatype.DataMap{}
 	}
 
-	defer cursor.Close(context.TODO())
+	defer cursor.Close(con.writeCtx())
 
-	// if con.query.Model.Collection == "user_verifications" {
+	// if con.query.Model.Collection == "events" {
 	// 	console.Log("mongodbConnection.find", "Cursor: %v", con.where())
 	// }
 
@@ -153,7 +163,7 @@ func (con *mongodbConnection) find() *[]datatype.DataMap {
 		result := make([]datatype.DataMap, 0, cursor.RemainingBatchLength())
 
 		// cursor.All(context.TODO(), &result)
-		for cursor.Next(context.TODO()) {
+		for cursor.Next(con.readCtx()) {
 			// To decode into a struct, use cursor.Decode()
 			var data datatype.DataMap
 			err := cursor.Decode(&data)
@@ -178,6 +188,13 @@ func (con *mongodbConnection) find() *[]datatype.DataMap {
 		// 	console.Log("mongodbConnection.find", "Found %d documents", result)
 		// }
 
+		// Stopped part-way (cancelled or timed out): don't pass off a
+		// truncated list as the full result.
+		if err := cursor.Err(); err != nil {
+			logger.Error("mongodbConnection.find", err.Error())
+			return &[]datatype.DataMap{}
+		}
+
 		return &result
 	}
 
@@ -186,11 +203,35 @@ func (con *mongodbConnection) find() *[]datatype.DataMap {
 
 func (con *mongodbConnection) pagination() *datatype.DataMap {
 	var lastPage int64
-	total := con.count()
 	perPage := con.limit()
 	currentPage := con.page()
 	from := (perPage * (currentPage - 1)) + 1
 	to := perPage * (currentPage)
+
+	con.query.Take(perPage)
+
+	// The count and the page don't depend on each other, so they run at the
+	// same time. The filter is built first: it's shared and may run queries.
+	con.where()
+
+	var total int64
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() {
+			// A panic here would take down the process, not just the request.
+			if r := recover(); r != nil {
+				logger.Error("mongodbConnection.pagination count", r)
+			}
+		}()
+
+		total = con.count()
+	}()
+
+	data := con.find()
+	wg.Wait()
+
 	remainder := total % int64(perPage)
 
 	if remainder == 0 {
@@ -199,8 +240,6 @@ func (con *mongodbConnection) pagination() *datatype.DataMap {
 		lastPage = (total + (int64(perPage) - total%int64(perPage))) / int64(perPage)
 	}
 
-	con.query.Take(perPage)
-
 	result := datatype.DataMap{
 		"total":       total,
 		"perPage":     perPage,
@@ -208,7 +247,7 @@ func (con *mongodbConnection) pagination() *datatype.DataMap {
 		"lastPage":    lastPage,
 		"from":        from,
 		"to":          to,
-		"data":        con.find(),
+		"data":        data,
 	}
 
 	return &result
@@ -239,20 +278,39 @@ func (con *mongodbConnection) count() int64 {
 		for _, k := range con.query.distinct {
 			groupId[k] = "$" + k
 		}
+		// Count the distinct groups on the server. (The size of the cursor's
+		// first batch, used before, caps out at 101.)
 		pipeline := mongo.Pipeline{
 			{{Key: "$match", Value: con.where()}},
-			{{Key: "$group", Value: bson.M{"_id": groupId, "aggregateValue": bson.M{"$sum": 1}}}},
+			{{Key: "$group", Value: bson.M{"_id": groupId}}},
+			{{Key: "$count", Value: "aggregateValue"}},
 		}
 
-		cursorResult, err := con.collection().Aggregate(context.TODO(), pipeline, opts)
+		cursorResult, err := con.collection().Aggregate(con.readCtx(), pipeline, opts)
 		if err != nil {
 			logger.Error("mongodbConnection.count 1", err.Error())
+			return 0
 		}
-		defer cursorResult.Close(context.TODO())
+		defer cursorResult.Close(con.writeCtx())
 
-		cursor = int64(cursorResult.RemainingBatchLength())
+		var counted struct {
+			AggregateValue int64 `bson:"aggregateValue"`
+		}
+		if cursorResult.Next(con.readCtx()) {
+			if err := cursorResult.Decode(&counted); err != nil {
+				logger.Error("mongodbConnection.count 2", err.Error())
+			}
+		}
+
+		cursor = counted.AggregateValue
 	} else {
-		cursor, err = con.collection().CountDocuments(context.TODO(), con.where())
+		if len(*con.where()) == 0 {
+			// Nothing to filter on: read the count from collection metadata
+			// instead of scanning every record.
+			cursor, err = con.collection().EstimatedDocumentCount(con.readCtx())
+		} else {
+			cursor, err = con.collection().CountDocuments(con.readCtx(), con.where())
+		}
 		if err != nil {
 			logger.Error("mongodbConnection.count", err.Error())
 		}
@@ -271,17 +329,18 @@ func (con *mongodbConnection) sum(key string) float64 {
 		{{Key: "$group", Value: bson.M{"_id": nil, "aggregateValue": bson.M{"$sum": "$" + key}}}},
 	}
 
-	cursor, err := con.collection().Aggregate(context.TODO(), pipeline, opts)
+	cursor, err := con.collection().Aggregate(con.readCtx(), pipeline, opts)
 	if err != nil {
 		logger.Error("mongodbConnection.sum 1", err.Error())
+		return 0
 	}
-	defer cursor.Close(context.TODO())
+	defer cursor.Close(con.writeCtx())
 
 	// Retrieve the result
 	var result struct {
 		AggregateValue float64 `bson:"aggregateValue"`
 	}
-	if cursor.Next(context.TODO()) {
+	if cursor.Next(con.readCtx()) {
 		if err := cursor.Decode(&result); err != nil {
 			logger.Error("mongodbConnection.sum 2", err.Error())
 		}
@@ -301,17 +360,18 @@ func (con *mongodbConnection) max(key string) interface{} {
 		{{Key: "$group", Value: bson.M{"_id": nil, "aggregateValue": bson.M{"$max": "$" + key}}}},
 	}
 
-	cursor, err := con.collection().Aggregate(context.TODO(), pipeline, opts)
+	cursor, err := con.collection().Aggregate(con.readCtx(), pipeline, opts)
 	if err != nil {
 		logger.Error("mongodbConnection.max 1", err.Error())
+		return nil
 	}
-	defer cursor.Close(context.TODO())
+	defer cursor.Close(con.writeCtx())
 
 	// Retrieve the result
 	var result struct {
 		AggregateValue interface{} `bson:"aggregateValue"`
 	}
-	if cursor.Next(context.TODO()) {
+	if cursor.Next(con.readCtx()) {
 		if err := cursor.Decode(&result); err != nil {
 			logger.Error("mongodbConnection.max 2", err.Error())
 		}
@@ -348,17 +408,18 @@ func (con *mongodbConnection) min(key string) interface{} {
 		{{Key: "$group", Value: bson.M{"_id": nil, "aggregateValue": bson.M{"$min": "$" + key}}}},
 	}
 
-	cursor, err := con.collection().Aggregate(context.TODO(), pipeline, opts)
+	cursor, err := con.collection().Aggregate(con.readCtx(), pipeline, opts)
 	if err != nil {
 		logger.Error("mongodbConnection.min 1", err.Error())
+		return nil
 	}
-	defer cursor.Close(context.TODO())
+	defer cursor.Close(con.writeCtx())
 
 	// Retrieve the result
 	var result struct {
 		AggregateValue interface{} `bson:"aggregateValue"`
 	}
-	if cursor.Next(context.TODO()) {
+	if cursor.Next(con.readCtx()) {
 
 		if err := cursor.Decode(&result); err != nil {
 			logger.Error("mongodbConnection.min 2", err.Error())
@@ -396,17 +457,18 @@ func (con *mongodbConnection) average(key string) float64 {
 		{{Key: "$group", Value: bson.M{"_id": nil, "aggregateValue": bson.M{"$avg": "$" + key}}}},
 	}
 
-	cursor, err := con.collection().Aggregate(context.TODO(), pipeline, opts)
+	cursor, err := con.collection().Aggregate(con.readCtx(), pipeline, opts)
 	if err != nil {
 		logger.Error("mongodbConnection.average 1", err.Error())
+		return 0
 	}
-	defer cursor.Close(context.TODO())
+	defer cursor.Close(con.writeCtx())
 
 	// Retrieve the result
 	var result struct {
 		AggregateValue float64 `bson:"aggregateValue"`
 	}
-	if cursor.Next(context.TODO()) {
+	if cursor.Next(con.readCtx()) {
 		if err := cursor.Decode(&result); err != nil {
 			logger.Error("mongodbConnection.average 2", err.Error())
 		}
@@ -423,7 +485,13 @@ func (con *mongodbConnection) graph() *datatype.DataMap {
 
 func (con *mongodbConnection) create(data datatype.DataMap) (*datatype.DataMap, error) {
 	var result *datatype.DataMap
-	res, err := con.collection().InsertOne(*con.ctx, data)
+
+	raw, err := encodeForInsert(data)
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := con.collection().InsertOne(con.writeCtx(), raw)
 
 	if err != nil {
 		console.Log("mongodbConnection.create", err.Error())
@@ -431,7 +499,10 @@ func (con *mongodbConnection) create(data datatype.DataMap) (*datatype.DataMap, 
 	}
 
 	if res.Acknowledged {
-		result = newMongodbInstance(con).query.Where("_id", res.InsertedID).collection().findOne()
+		result, err = con.storedDocument(raw)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return result, nil
@@ -439,7 +510,17 @@ func (con *mongodbConnection) create(data datatype.DataMap) (*datatype.DataMap, 
 
 func (con *mongodbConnection) createMany(data []datatype.DataMap) (*[]datatype.DataMap, error) {
 	var result *[]datatype.DataMap
-	res, err := con.collection().InsertMany(*con.ctx, data)
+
+	raws := make([]bson.Raw, 0, len(data))
+	for _, item := range data {
+		raw, err := encodeForInsert(item)
+		if err != nil {
+			return nil, err
+		}
+		raws = append(raws, raw)
+	}
+
+	res, err := con.collection().InsertMany(con.writeCtx(), raws)
 
 	if err != nil {
 		console.Log("mongodbConnection.createMany", err.Error())
@@ -447,34 +528,167 @@ func (con *mongodbConnection) createMany(data []datatype.DataMap) (*[]datatype.D
 	}
 
 	if res.Acknowledged {
-		where := map[string]interface{}{"_id": map[string]interface{}{"in": res.InsertedIDs}}
-		result = newMongodbInstance(con).query.WhereAll(where).collection().find()
+		created := make([]datatype.DataMap, 0, len(raws))
+
+		for _, raw := range raws {
+			stored, err := con.storedDocument(raw)
+			if err != nil {
+				return nil, err
+			}
+
+			created = append(created, *stored)
+		}
+
+		result = &created
 	}
 
 	return result, nil
 }
 
-func (con *mongodbConnection) update(data datatype.DataMap) (*datatype.DataMap, error) {
-	var result *datatype.DataMap
-	res, err := con.collection().UpdateOne(*con.ctx, con.where(), datatype.DataMap{
-		"$set": data,
-	})
+// encodeForInsert encodes a record once, so the bytes inserted are exactly
+// the bytes storedDocument decodes: encoding a map twice can order nested
+// fields differently each time.
+func encodeForInsert(data datatype.DataMap) (bson.Raw, error) {
+	// A present-but-empty _id (nil or the zero ObjectID) would be stored as
+	// is, and the second such insert fails on the unique _id index.
+	switch id := data["_id"].(type) {
+	case nil:
+		data["_id"] = bson.NewObjectID()
+	case bson.ObjectID:
+		if id.IsZero() {
+			data["_id"] = bson.NewObjectID()
+		}
+	}
 
-	if err != nil {
-		console.Log("mongodbConnection.update", err.Error())
+	return bson.Marshal(data)
+}
+
+// storedDocument decodes an inserted record the way a read of it would, plus
+// the fields find() adds. It saves re-reading a record just written.
+func (con *mongodbConnection) storedDocument(raw bson.Raw) (*datatype.DataMap, error) {
+	var stored datatype.DataMap
+	if err := bson.Unmarshal(raw, &stored); err != nil {
 		return nil, err
 	}
 
-	if res.Acknowledged && res.MatchedCount > 0 {
-		result = con.findOne()
-	}
+	con.addRecordFields(stored)
 
-	return result, nil
+	return &stored, nil
 }
 
+// addRecordFields adds the fields every record read through this backend
+// carries.
+func (con *mongodbConnection) addRecordFields(record datatype.DataMap) {
+	record["id"] = record["_id"]
+	record["_collection"] = con.query.Model.Collection
+	record["_model"] = con.query.Model.Name
+}
+
+// update sets data on the first matching record and returns it as updated,
+// in one round trip.
+func (con *mongodbConnection) update(data datatype.DataMap) (*datatype.DataMap, error) {
+	set, err := bson.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+
+	_, updated, err := con.findOneAndUpdate(set, options.After)
+	return updated, err
+}
+
+// updateWithPrevious is update, also returning the record as it was before,
+// for the audit trail. It's one round trip instead of a read plus a write.
+func (con *mongodbConnection) updateWithPrevious(data datatype.DataMap) (previous *datatype.DataMap, updated *datatype.DataMap, err error) {
+	// Encoded once: the bytes sent are the bytes merged below, so nested
+	// fields come out in the order they're stored.
+	set, err := bson.Marshal(data)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	previous, _, err = con.findOneAndUpdate(set, options.Before)
+	if err != nil || previous == nil {
+		return previous, nil, err
+	}
+
+	var applied datatype.DataMap
+	if err := bson.Unmarshal(set, &applied); err != nil {
+		return previous, nil, err
+	}
+
+	// $set replaces top-level fields, so the updated record is the previous
+	// one with data applied.
+	merged := make(datatype.DataMap, len(*previous)+len(applied))
+	for k, v := range *previous {
+		merged[k] = v
+	}
+	for k, v := range applied {
+		merged[k] = v
+	}
+	delete(merged, "id")
+	delete(merged, "_collection")
+	delete(merged, "_model")
+
+	raw, err := bson.Marshal(merged)
+	if err != nil {
+		return previous, nil, err
+	}
+
+	updated, err = con.storedDocument(raw)
+
+	return previous, updated, err
+}
+
+// findOneAndUpdate applies set ($set) to the first record matching the query
+// (in its sort order) and returns the record as it was before or after,
+// depending on which. Both results are nil when nothing matched.
+func (con *mongodbConnection) findOneAndUpdate(set bson.Raw, which options.ReturnDocument) (before *datatype.DataMap, after *datatype.DataMap, err error) {
+	opts := options.FindOneAndUpdate().SetReturnDocument(which)
+	if con.hasOrderBy() {
+		opts = opts.SetSort(con.orderBy())
+	}
+
+	var record datatype.DataMap
+	err = con.collection().FindOneAndUpdate(con.writeCtx(), con.where(), bson.D{
+		{Key: "$set", Value: set},
+	}, opts).Decode(&record)
+
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil, nil
+	}
+
+	if err != nil {
+		console.Log("mongodbConnection.update", err.Error())
+		return nil, nil, err
+	}
+
+	con.addRecordFields(record)
+
+	if which == options.Before {
+		return &record, nil, nil
+	}
+
+	return nil, &record, nil
+}
+
+// updateMany sets data on every matching record and returns them as
+// updated. The matching ids are read first: re-reading with the filter
+// afterwards would miss records the update moved out of it (e.g. setting
+// status void -> archived where status = void).
 func (con *mongodbConnection) updateMany(data datatype.DataMap) (*[]datatype.DataMap, error) {
-	var result *[]datatype.DataMap
-	res, err := con.collection().UpdateMany(*con.ctx, con.where(), datatype.DataMap{
+	ids, err := con.matchingIDs()
+	if err != nil {
+		console.Log("mongodbConnection.updateMany", err.Error())
+		return nil, err
+	}
+
+	if len(ids) == 0 {
+		return &[]datatype.DataMap{}, nil
+	}
+
+	res, err := con.collection().UpdateMany(con.writeCtx(), datatype.DataMap{
+		"_id": datatype.DataMap{"$in": ids},
+	}, datatype.DataMap{
 		"$set": data,
 	})
 
@@ -483,18 +697,79 @@ func (con *mongodbConnection) updateMany(data datatype.DataMap) (*[]datatype.Dat
 		return nil, err
 	}
 
-	if res.Acknowledged {
-		result = con.find()
+	if !res.Acknowledged {
+		return nil, nil
 	}
 
-	return result, nil
+	return con.recordsByIDs(ids)
+}
+
+// matchingIDs returns the _id of every record the query matches, in its
+// sort order. It's part of a write, so it isn't cancelled with the request.
+func (con *mongodbConnection) matchingIDs() ([]interface{}, error) {
+	opts := options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}})
+	if con.hasOrderBy() {
+		opts = opts.SetSort(con.orderBy())
+	}
+
+	cursor, err := con.collection().Find(con.writeCtx(), con.where(), opts)
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(con.writeCtx())
+
+	var ids []interface{}
+	for cursor.Next(con.writeCtx()) {
+		var record struct {
+			ID interface{} `bson:"_id"`
+		}
+		if err := cursor.Decode(&record); err != nil {
+			return nil, err
+		}
+		ids = append(ids, record.ID)
+	}
+
+	return ids, cursor.Err()
+}
+
+// recordsByIDs reads records by _id, in the order of ids.
+func (con *mongodbConnection) recordsByIDs(ids []interface{}) (*[]datatype.DataMap, error) {
+	cursor, err := con.collection().Find(con.writeCtx(), datatype.DataMap{
+		"_id": datatype.DataMap{"$in": ids},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer cursor.Close(con.writeCtx())
+
+	byID := make(map[string]datatype.DataMap, len(ids))
+	for cursor.Next(con.writeCtx()) {
+		var record datatype.DataMap
+		if err := cursor.Decode(&record); err != nil {
+			return nil, err
+		}
+		con.addRecordFields(record)
+		byID[idString(record["_id"])] = record
+	}
+	if err := cursor.Err(); err != nil {
+		return nil, err
+	}
+
+	records := make([]datatype.DataMap, 0, len(ids))
+	for _, id := range ids {
+		if record, ok := byID[idString(id)]; ok {
+			records = append(records, record)
+		}
+	}
+
+	return &records, nil
 }
 
 func (con *mongodbConnection) delete() (interface{}, error) {
 	where := con.where()
 
 	if helper.IsNotEmpty(*where) {
-		res, err := con.collection().DeleteMany(*con.ctx, where)
+		res, err := con.collection().DeleteMany(con.writeCtx(), where)
 		if err != nil {
 			console.Log("mongodbConnection.delete", err.Error())
 			return nil, err
@@ -509,26 +784,36 @@ func (con *mongodbConnection) selection() *[]string {
 	return &[]string{}
 }
 
+// where builds the Mongo filter for the query. It's cached on the connection
+// because one operation can need it several times (count + find for
+// pagination, update + re-read), and building it may run relation
+// sub-queries.
 func (con *mongodbConnection) where() *datatype.DataMap {
-	var filters = datatype.DataMap{}
+	if con.filter == nil {
+		filters := con.extractWhereObject(con.query.where)
+		con.filter = &filters
+	}
 
-	for k := range con.query.where {
-		if helper.Contains([]string{"AND", "OR", "NOR"}, k) {
-			vs := con.extractWhere(con.query.where)
+	return con.filter
+}
 
-			for ki, vi := range vs {
-				filters[ki] = vi
-			}
-		} else {
-			vs := con.extractWhereObject(con.query.where)
+func isLogicalWhereKey(key string) bool {
+	return key == "AND" || key == "OR" || key == "NOR"
+}
 
-			for ki, vi := range vs {
-				filters[ki] = vi
-			}
+func isListOfMaps(v interface{}) bool {
+	val := reflect.ValueOf(v)
+	if val.Kind() != reflect.Slice || val.Len() == 0 {
+		return false
+	}
+
+	for i := 0; i < val.Len(); i++ {
+		if !helper.IsMap(val.Index(i).Interface()) {
+			return false
 		}
 	}
 
-	return &filters
+	return true
 }
 
 func (con *mongodbConnection) extractWhere(where interface{}) datatype.DataMap {
@@ -546,7 +831,7 @@ func (con *mongodbConnection) extractWhere(where interface{}) datatype.DataMap {
 				}
 
 				if len(newValue) > 0 {
-					filters["$and"] = newValue
+					addFilterClause(filters, "$and", newValue)
 				}
 			case "OR":
 				var newValue = []interface{}{}
@@ -571,6 +856,12 @@ func (con *mongodbConnection) extractWhere(where interface{}) datatype.DataMap {
 					filters["$nor"] = newValue
 				}
 			default:
+				// Any other key holding a list of maps is treated as AND. Lists of
+				// plain values are regular filters, handled by extractWhereObject.
+				if !isListOfMaps(v) {
+					continue
+				}
+
 				var newValue = []interface{}{}
 				var vi = helper.ToDataMapList(v)
 
@@ -579,7 +870,7 @@ func (con *mongodbConnection) extractWhere(where interface{}) datatype.DataMap {
 				}
 
 				if len(newValue) > 0 {
-					filters["$and"] = newValue
+					addFilterClause(filters, "$and", newValue)
 				}
 			}
 		}
@@ -588,51 +879,233 @@ func (con *mongodbConnection) extractWhere(where interface{}) datatype.DataMap {
 	return filters
 }
 
+// extractWhereObject converts one where map into a Mongo filter. Logical keys
+// (AND/OR/NOR) go through extractWhere and operator maps through
+// extractWhereItem; both take the whole map, so each runs at most once here
+// rather than once per key. Plain values become {"$eq": value}, applied last
+// so a key filters the same way whether or not other keys use operators.
 func (con *mongodbConnection) extractWhereObject(where interface{}) datatype.DataMap {
 	var filters = datatype.DataMap{}
-	// var localFilter = helper.ToDataMap(where)
 
-	if whr, ok := where.(datatype.DataMap); ok {
-		for k, v := range whr {
+	whr, ok := where.(datatype.DataMap)
+	if !ok {
+		return filters
+	}
 
-			if helper.Contains([]string{"AND", "OR", "NOR"}, k) {
-				vs := con.extractWhere(whr)
+	hasLogical := false
+	hasOperatorMap := false
 
-				for ki, vi := range vs {
-					filters[ki] = vi
-				}
-			} else if helper.IsMap(v) {
-				w := helper.ToDataMap(whr)
-				vs := con.extractWhereItem(w)
+	for k, v := range whr {
+		if isLogicalWhereKey(k) {
+			hasLogical = true
+		} else if helper.IsMap(v) {
+			hasOperatorMap = true
+		}
+	}
 
-				for ki, vi := range vs {
-					filters[ki] = vi
-				}
-			} else {
-				vs := datatype.DataMap{
-					k: datatype.DataMap{
-						"$eq": v,
-					},
-				}
+	if hasLogical {
+		for ki, vi := range con.extractWhere(whr) {
+			filters[ki] = vi
+		}
+	}
 
-				for ki, vi := range vs {
-					filters[ki] = vi
-				}
+	var relations datatype.DataMap
+	if hasOperatorMap {
+		var items datatype.DataMap
+		items, relations = con.extractWhereItem(whr)
+
+		for ki, vi := range items {
+			filters[ki] = vi
+		}
+	}
+
+	for k, v := range whr {
+		if !isLogicalWhereKey(k) && !helper.IsMap(v) {
+			key, value := con.plainIDFilter(k, v)
+			filters[key] = datatype.DataMap{
+				"$eq": value,
 			}
 		}
+	}
+
+	// Relation filters land on a linking key (e.g. outletId) that the where
+	// may also filter directly, so they're combined rather than overwritten.
+	for rk, rv := range relations {
+		addFilterClause(filters, rk, rv)
 	}
 
 	return filters
 }
 
-func (con *mongodbConnection) extractWhereItem(where interface{}) datatype.DataMap {
+// plainIDFilter makes a plain value on an ID field filter as it does at the top
+// level of a where, which Where has already converted: "id" is "_id", and an
+// ObjectID written as its hex string (or a list of them) is that ObjectID.
+// Without it such a value inside AND/OR/NOR is compared as a string and
+// matches nothing. Any other key or value comes back as it is.
+func (con *mongodbConnection) plainIDFilter(key string, value interface{}) (string, interface{}) {
+	if key != "id" && key != "_id" && !con.query.Model.fieldKindSets().id[key] {
+		return key, value
+	}
+
+	if key == "id" {
+		key = "_id"
+	}
+
+	if v, ok := value.(string); ok {
+		if id, err := bson.ObjectIDFromHex(v); err == nil {
+			return key, id
+		}
+
+		return key, value
+	}
+
+	if _, ok := value.([]bson.ObjectID); ok || !helper.IsArray(value) {
+		return key, value
+	}
+
+	list := helper.ToList[interface{}](value)
+	ids := make([]bson.ObjectID, 0, len(list))
+	for _, item := range list {
+		switch v := item.(type) {
+		case bson.ObjectID:
+			ids = append(ids, v)
+		case string:
+			id, err := bson.ObjectIDFromHex(v)
+			if err != nil {
+				return key, value
+			}
+			ids = append(ids, id)
+		default:
+			return key, value
+		}
+	}
+
+	if len(ids) == 0 {
+		return key, value
+	}
+
+	return key, ids
+}
+
+// addFilterClause adds a condition on key so that it holds together with any
+// condition already there. Operator maps on the same field are merged when
+// they don't share an operator ({$eq} + {$in}); otherwise both conditions go
+// under $and. $and lists are concatenated.
+func addFilterClause(filters datatype.DataMap, key string, condition interface{}) {
+	existing, exists := filters[key]
+	if !exists {
+		filters[key] = condition
+		return
+	}
+
+	if reflect.DeepEqual(existing, condition) {
+		return
+	}
+
+	if key == "$and" {
+		existingList, ok1 := existing.([]interface{})
+		conditionList, ok2 := condition.([]interface{})
+		if ok1 && ok2 {
+			filters[key] = append(append([]interface{}{}, existingList...), conditionList...)
+			return
+		}
+	}
+
+	existingOps, ok1 := existing.(datatype.DataMap)
+	conditionOps, ok2 := condition.(datatype.DataMap)
+	if ok1 && ok2 && !strings.HasPrefix(key, "$") {
+		shared := false
+		for op := range conditionOps {
+			if _, ok := existingOps[op]; ok {
+				shared = true
+				break
+			}
+		}
+
+		if !shared {
+			merged := make(datatype.DataMap, len(existingOps)+len(conditionOps))
+			for op, v := range existingOps {
+				merged[op] = v
+			}
+			for op, v := range conditionOps {
+				merged[op] = v
+			}
+			filters[key] = merged
+			return
+		}
+	}
+
+	delete(filters, key)
+	and, _ := filters["$and"].([]interface{})
+	filters["$and"] = append(append([]interface{}{}, and...), datatype.DataMap{key: existing}, datatype.DataMap{key: condition})
+}
+
+// relationFilter turns a filter on a related model (e.g. {"outlet": {"name":
+// {...}}}) into an "$in" on the linking key, by fetching the matching related
+// IDs. The sub-query runs with the parent's request context so it stays
+// scoped to the same tenant.
+func (con *mongodbConnection) relationFilter(field string, where datatype.DataMap) datatype.DataMap {
+	model := con.query.Model
+
+	if relation, ok := model.ParentFields[field]; ok {
+		return datatype.DataMap{
+			relation.ForeignKey: datatype.DataMap{
+				"$in": con.relatedIds(relation.ModelName, where, relation.PrimaryKey),
+			},
+		}
+	}
+
+	if relation, ok := model.ChildrenFields[field]; ok {
+		return datatype.DataMap{
+			relation.PrimaryKey: datatype.DataMap{
+				"$in": con.relatedIds(relation.ModelName, where, relation.ForeignKey),
+			},
+		}
+	}
+
+	return datatype.DataMap{}
+}
+
+func (con *mongodbConnection) relatedIds(modelName string, where datatype.DataMap, key string) []bson.ObjectID {
+	objectIDs := []bson.ObjectID{}
+
+	related := con.query.Model.App.ModelQuery(modelName)
+	if related == nil {
+		return objectIDs
+	}
+
+	related.SetRequestContext(con.query.RequestContext)
+	if con.query.skipTenant {
+		related.SkipTenant()
+	}
+
+	list := related.WhereAll(where).Find(nil)
+	if list == nil {
+		return objectIDs
+	}
+
+	for _, item := range *list {
+		if v, ok := item[key]; ok {
+			objectIDs = append(objectIDs, helper.ObjectID(v))
+		}
+	}
+
+	return objectIDs
+}
+
+// extractWhereItem converts operator maps ({"price": {"greaterThan": 5}}) and
+// relation filters ({"outlet": {"name": {...}}}). Relation filters come back
+// separately, keyed by the linking field, for extractWhereObject to combine.
+func (con *mongodbConnection) extractWhereItem(where interface{}) (datatype.DataMap, datatype.DataMap) {
 	var filters = make(datatype.DataMap)
+	var relations = make(datatype.DataMap)
 
 	if whr, ok := where.(datatype.DataMap); ok {
 		for k, v := range whr {
 
 			if helper.IsMap(v) {
 				vi := helper.ToDataMap(v)
+				var relation datatype.DataMap // fetched once per field, not once per nested key
 
 				for ki, vii := range vi {
 					innerFilter := datatype.DataMap{}
@@ -658,7 +1131,7 @@ func (con *mongodbConnection) extractWhereItem(where interface{}) datatype.DataM
 							vii = nil
 						}
 
-						if helper.Contains(con.query.Model.IDKeys, k) || k == "id" || k == "_id" {
+						if con.query.Model.fieldKindSets().id[k] || k == "id" || k == "_id" {
 							if helper.IsNotEmpty(vii) {
 								if helper.IsArray(vii) {
 									viii := helper.ToList[any](vii)
@@ -720,21 +1193,12 @@ func (con *mongodbConnection) extractWhereItem(where interface{}) datatype.DataM
 						case "exists":
 							if exists, ok := vii.(bool); ok {
 								if exists {
+									// Present and not null.
 									innerFilter["$exists"] = true
 									innerFilter["$nin"] = []interface{}{nil}
 								} else {
-									filters["$or"] = []datatype.DataMap{
-										map[string]any{
-											k: datatype.DataMap{
-												"$exists": false,
-											},
-										},
-										map[string]any{
-											k: datatype.DataMap{
-												"$nin": []interface{}{nil},
-											},
-										},
-									}
+									// Missing or null: {$eq: null} matches both.
+									innerFilter["$eq"] = nil
 								}
 							}
 						case "matchesRegex":
@@ -756,47 +1220,16 @@ func (con *mongodbConnection) extractWhereItem(where interface{}) datatype.DataM
 
 						filters[k] = innerFilter
 					} else {
-						if viii, ok := con.query.Model.ParentFields[k]; ok {
-							// if innerFilter[viii.PrimaryKey] == nil {
-							// 	// innerFilter[viii.PrimaryKey] = datatype.DataMap{}
-							// }
-
-							list := con.query.Model.App.ModelQuery(viii.ModelName).WhereAll(vi).Find(nil)
-							ids := helper.GetList(list, viii.PrimaryKey)
-
-							objectIDs := []bson.ObjectID{}
-							for _, v := range ids {
-								objectIDs = append(objectIDs, helper.ObjectID(v))
-							}
-
-							innerFilter[viii.ForeignKey] = datatype.DataMap{
-								"$in": objectIDs,
-							}
-							// fmt.Println("ids.p", ids)
-						} else if viii, ok := con.query.Model.ChildrenFields[k]; ok {
-							// if filters[viii.PrimaryKey] == nil {
-							// 	filters[viii.PrimaryKey] = datatype.DataMap{}
-							// }
-
-							list := con.query.Model.App.ModelQuery(viii.ModelName).WhereAll(vi).Find(nil)
-							ids := helper.GetList(list, viii.ForeignKey)
-							objectIDs := []bson.ObjectID{}
-							for _, v := range ids {
-								objectIDs = append(objectIDs, helper.ObjectID(v))
-							}
-
-							innerFilter[viii.PrimaryKey] = datatype.DataMap{
-								"$in": objectIDs,
-							}
-							// console.Log("ids.c", ids)
-						}
-
-						for k, v := range innerFilter {
-							filters[k] = v
+						if relation == nil {
+							relation = con.relationFilter(k, vi)
 						}
 					}
 				}
-			} else if !helper.Contains([]string{"AND", "OR", "NOR"}, k) {
+
+				for rk, rv := range relation {
+					addFilterClause(relations, rk, rv)
+				}
+			} else if !isLogicalWhereKey(k) {
 				innerFilter := datatype.DataMap{}
 
 				if inf, ok := filters[k].(datatype.DataMap); ok {
@@ -814,7 +1247,7 @@ func (con *mongodbConnection) extractWhereItem(where interface{}) datatype.DataM
 		}
 	}
 
-	return filters
+	return filters, relations
 }
 
 func (con *mongodbConnection) hasGroup() bool {

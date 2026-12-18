@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/robertkonga/yekonga-server-go/datatype"
 	"github.com/robertkonga/yekonga-server-go/helper"
@@ -92,19 +94,33 @@ func (y *YekongaData) GetWebConfig(req *Request) WebConfig {
 
 	logoUrl := helper.GetValueOf(tenantConfig, "logoUrl")
 	faviconUrl := helper.GetValueOf(tenantConfig, "faviconUrl")
+	tenantId := helper.GetValueOf(tenantConfig, "tenantId")
 	tenantName := helper.GetValueOf(tenantConfig, "tenantName")
 	description := helper.GetValueOf(tenantConfig, "description")
 
-	config["baseUrl"] = baseUrl
+	config["baseUrl"] = baseUrl + y.AppendBaseUrl("/")
 	config["logoUrl"] = logoUrl
 	config["faviconUrl"] = faviconUrl
 	config["host"] = client.Host
 	config["appName"] = y.Config.AppName
 	config["description"] = description
+	config["tenantId"] = tenantId
 	config["tenantName"] = tenantName
+
+	if tenantConfig != nil && tenantConfig.ProfileId != "" {
+		config["profileId"] = tenantConfig.ProfileId
+		config["profileName"] = tenantConfig.ProfileName
+	}
 	config["endToEndEncryption"] = y.Config.EndToEndEncryption
-	config["apiRoute"] = y.Config.Graphql.ApiRoute
-	config["authRoute"] = y.Config.Graphql.ApiAuthRoute
+	if encryption := y.encryptionWebConfig(); encryption != nil {
+		config["endToEndEncryptionMode"] = encryption["mode"]
+		config["encryptionRoutes"] = encryption["routes"]
+		if publicKey, ok := encryption["publicKey"]; ok {
+			config["encryptionPublicKey"] = publicKey
+		}
+	}
+	config["apiRoute"] = y.AppendBaseUrl(y.Config.Graphql.ApiRoute)
+	config["authRoute"] = y.AppendBaseUrl(y.Config.Graphql.ApiAuthRoute)
 	config["googleApiKey"] = y.Config.GoogleApiKey
 	config["googleClientId"] = y.Config.GoogleClientId
 	config["googleClientSecret"] = y.Config.GoogleClientSecret
@@ -124,14 +140,18 @@ func (y *YekongaData) GetWebConfig(req *Request) WebConfig {
 	}
 }
 
+// tenantConfigPrivateKeys are TenantConfig fields never sent to clients:
+// the tenant's SMTP/SMS/WhatsApp gateway settings, which include credentials.
+var tenantConfigPrivateKeys = []string{"smtp", "sms", "whatsapp"}
+
 func (y *YekongaData) initializerOtherRoutes() {
 
 	y.All("/upload", func(req *Request, res *Response) {
-		uploadFileHandler(*res.httpResponseWriter, req.HttpRequest)
+		y.uploadFileHandler(*res.httpResponseWriter, req)
 	})
 
 	y.All("/upload-files", func(req *Request, res *Response) {
-		uploadMultipleFileHandler(*res.httpResponseWriter, req.HttpRequest)
+		y.uploadMultipleFileHandler(*res.httpResponseWriter, req)
 	})
 
 	y.All("/excel-to-csv", func(req *Request, res *Response) {
@@ -225,6 +245,7 @@ func (y *YekongaData) initializerOtherRoutes() {
 			"window['systemTemplateConfig'] = {};\n" +
 			"window['systemPermissions'] = " + helper.ToJson(wetConfig.SystemPermissions) + ";\n" +
 			"window['systemConfig'] = " + helper.ToJson(wetConfig.Config) + ";\n" +
+			"window['YekongaSystemConfig'] = " + helper.ToJson(wetConfig.Config) + ";\n" +
 			"window['ProfileConfig'] = " + helper.ToJson(wetConfig.ProfileConfig) + ";\n"
 
 		res.SetHeader("Cache-Control", "public, max-age=0")
@@ -232,25 +253,27 @@ func (y *YekongaData) initializerOtherRoutes() {
 		res.Byte([]byte(content))
 	})
 
+	y.Get("/tenant-by-profile/:profileId", func(req *Request, res *Response) {
+		profileId := req.Param("profileId")
+
+		res.Json(datatype.DataMap{
+			"tenantId": y.GetTenantByProfileId(profileId),
+		})
+	})
+
 	y.Get("/tenant", func(req *Request, res *Response) {
-		tenantModelName := "Tenant"
 		client := req.Client()
 		host := client.OriginDomain()
 
 		var domain any
 		var tenantId any
 		var tenantName any
+		var profile *datatype.DataMap
 
 		if req.App.Config.HasTenant {
-			tenant := req.App.ModelQuery(tenantModelName).SkipBeforeCommit().FindOne(datatype.DataMap{
-				"domain": host,
-			})
-
-			if helper.IsEmpty(tenant) {
-				tenant = req.App.ModelQuery(tenantModelName).SkipBeforeCommit().FindOne(datatype.DataMap{
-					"subdomain": host,
-				})
-			}
+			records := y.resolveHost(host)
+			tenant := records.tenant
+			profile = records.profile
 
 			if helper.IsNotEmpty(tenant) {
 				domain = host
@@ -260,11 +283,19 @@ func (y *YekongaData) initializerOtherRoutes() {
 		}
 
 		if helper.IsNotEmpty(tenantId) {
-			res.Json(datatype.DataMap{
+			data := datatype.DataMap{
 				"domain":   domain,
 				"tenantId": tenantId,
 				"name":     tenantName,
-			})
+			}
+
+			// The host is one of the tenant's profiles'.
+			if profile != nil {
+				data["profileId"] = syncRecordId(*profile)
+				data["profileName"] = helper.GetValueOfString(profile, "name")
+			}
+
+			res.Json(data)
 			return
 		}
 
@@ -279,7 +310,14 @@ func (y *YekongaData) initializerOtherRoutes() {
 		// console.Error("tenantConfig", tenantConfig)
 
 		if helper.IsNotEmpty(tenantConfig) {
-			res.Json(helper.ToMap[interface{}](tenantConfig))
+			data := helper.ToMap[interface{}](tenantConfig)
+
+			// This route is public; the gateway settings hold credentials.
+			for _, key := range tenantConfigPrivateKeys {
+				delete(data, key)
+			}
+
+			res.Json(data)
 			return
 		}
 
@@ -289,24 +327,107 @@ func (y *YekongaData) initializerOtherRoutes() {
 		})
 	})
 
+	// Files uploaded with the googleDrive storage driver.
+	y.Get("/download/drive/:fileId", y.serveGoogleDriveFile)
+	y.Get("/download/drive/:fileId.:ext", y.serveGoogleDriveFile)
+
 	y.All("/download/:filename.:ext", func(req *Request, res *Response) {
 		filename := req.Param("filename")
 		ext := req.Param("ext")
 		title := req.Query("title")
-		console.Log(filename, ext, title)
+		// console.Log(filename, ext, title)
 
 		publicDir, _ := helper.GetPublicPath()
 		file := path.Join(publicDir, "tmp", filename+"."+ext)
 
-		// console.Log(file)
+		if helper.IsNotEmpty(title) {
+			title = title + "." + ext
+		}
 
 		res.Download(file, title)
 	})
 
+	y.Get("/generate/qrcode.:ext", func(req *Request, res *Response) {
+		ext := strings.ToLower(req.Param("ext"))
+		data := req.Query("data")
+
+		contentType := map[string]string{
+			"png": "image/png",
+			"svg": "image/svg+xml",
+		}[ext]
+		if contentType == "" {
+			res.Status(http.StatusBadRequest)
+			res.Json(datatype.DataMap{"error": "Unsupported extension, use png or svg"})
+			return
+		}
+		if data == "" {
+			res.Status(http.StatusBadRequest)
+			res.Json(datatype.DataMap{"error": "Query key 'data' is required"})
+			return
+		}
+
+		iconPath, cleanup := y.QrIconPath(req)
+		defer cleanup()
+
+		// GenerateQRWithIcon picks the format from the output extension.
+		file := filepath.Join(os.TempDir(), helper.UUID()+"."+ext)
+		defer os.Remove(file)
+
+		_, err := helper.GenerateQRWithIcon(data, iconPath, file)
+		if err != nil && iconPath != "" {
+			// The favicon may be in a format that can't be decoded (e.g. .ico),
+			// so fall back to a plain QR code rather than failing the request.
+			console.Warn("qrcode icon", iconPath, err.Error())
+			_, err = helper.GenerateQRWithIcon(data, "", file)
+		}
+		if err != nil {
+			res.Status(http.StatusInternalServerError)
+			res.Json(datatype.DataMap{"error": err.Error()})
+			return
+		}
+
+		content, err := os.ReadFile(file)
+		if err != nil {
+			res.Status(http.StatusInternalServerError)
+			res.Json(datatype.DataMap{"error": err.Error()})
+			return
+		}
+
+		res.SetHeader("content-type", contentType)
+		res.Byte(content)
+	})
+
 	y.Get("/yekonga/yekonga.js", func(req *Request, res *Response) {
 		scripts := ""
+		wetConfig := y.GetWebConfig(req)
 		client := *req.Client()
 		var content []byte
+
+		config := fmt.Sprintf(`window.YekongaServer = {};
+			window.YekongaServer.Applications = {};
+			window.socket = null;
+			window.socketSystem = null;
+			window.YekongaServer.host = %s;
+			window.YekongaServer.proto = %s;
+			window.YekongaServer.port = %s;
+			window.YekongaServer.tenantId = %s;
+			window.YekongaServer.baseUrl = %s;
+			window.YekongaServer.graphql = %s;
+			window.YekongaServer.encryption = %s;
+			if(typeof window.$authUrl == "undefined") { window.$authUrl = %s; }
+			if(typeof window.$authBase == "undefined") { window.$authBase = %s; }`,
+			helper.ToJson(client.Host),
+			helper.ToJson(client.Proto),
+			helper.ToJson(client.Port),
+			helper.ToJson(helper.GetValueOfString(wetConfig.Config, "tenantId")),
+			helper.ToJson(helper.GetValueOfString(wetConfig.Config, "baseUrl")),
+			helper.ToJson(y.AppendBaseUrl(y.Config.Graphql.ApiRoute)),
+			helper.ToJson(y.encryptionWebConfig()),
+			helper.ToJson(y.AppendBaseUrl("/")),
+			helper.ToJson(y.AppendBaseUrl("/")),
+		)
+
+		scripts += config + "\n"
 
 		content, _ = StaticFS.ReadFile("static/dk/axios.min.js")
 		scripts += string(content) + "\n"
@@ -317,17 +438,6 @@ func (y *YekongaData) initializerOtherRoutes() {
 		content, _ = StaticFS.ReadFile("static/sdk/yekonga.io.js")
 		scripts += string(content) + "\n"
 
-		var config string = "window.YekongaServer = {};\n" +
-			"window.YekongaServer.Applications = {};\n" +
-			"window.socket = null;\n" +
-			"window.socketSystem = null;\n" +
-			"window.YekongaServer.Host = '" + client.Host + "';\n" +
-			"window.YekongaServer.Proto = '" + client.Proto + "';\n" +
-			"window.YekongaServer.Port = '" + client.Port + "';\n" +
-			"window.YekongaServer.graphql = '" + y.Config.Graphql.ApiRoute + "';"
-
-		scripts += config + "\n"
-
 		content, _ = StaticFS.ReadFile("static/sdk/webRTC.js")
 		scripts += string(content) + "\n"
 
@@ -336,11 +446,12 @@ func (y *YekongaData) initializerOtherRoutes() {
 
 		res.SetHeader("Cache-Control", "public, max-age=0")
 		res.SetHeader("content-type", "application/javascript")
+		scripts, _ = helper.Minify(scripts)
 		res.Byte([]byte(scripts))
 	})
 
-	y.Get("/theme.css", runCustomCSS(y))
-	y.Get("/custom-style.css", runCustomCSS(y))
+	y.Get("/theme.css", runCustomCSS(y, true))
+	y.Get("/custom-style.css", runCustomCSS(y, false))
 
 	if y.Config.ApiPlaygroundEnable || y.Config.AuthPlaygroundEnable {
 		y.Get("/playground", func(req *Request, res *Response) {
@@ -400,6 +511,67 @@ func (y *YekongaData) initializerOtherRoutes() {
 	})
 }
 
+// qrIconPath returns a local file for the tenant's favicon (or the branding
+// favicon when there is no tenant), and a cleanup func for any temp download.
+// It returns "" when there is no usable favicon.
+func (y *YekongaData) QrIconPath(req *Request) (string, func()) {
+	noop := func() {}
+
+	faviconUrl := y.Config.Branding.FaviconUrl
+	if tenantConfig := y.GetTenantConfig(req); tenantConfig != nil && tenantConfig.FaviconUrl != "" {
+		// console.Error("faviconUrl", tenantConfig)
+		faviconUrl = tenantConfig.FaviconUrl
+	}
+
+	if faviconUrl == "" {
+		return "", noop
+	}
+
+	u, err := url.Parse(faviconUrl)
+	if err != nil {
+		return "", noop
+	}
+
+	// Favicons served by this server live under public/, so prefer the local file.
+	urlPath := strings.TrimPrefix(u.Path, strings.TrimSuffix(y.Config.BaseUrl, "/"))
+	publicDir := helper.GetPath("public")
+	localFile := filepath.Join(publicDir, filepath.FromSlash(path.Clean("/"+urlPath)))
+	if info, err := os.Stat(localFile); err == nil && info.Mode().IsRegular() {
+		return localFile, noop
+	}
+
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", noop
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(faviconUrl)
+	if err != nil {
+		return "", noop
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", noop
+	}
+
+	file, err := os.CreateTemp("", "qr-icon-*"+path.Ext(u.Path))
+	if err != nil {
+		return "", noop
+	}
+	cleanup := func() { os.Remove(file.Name()) }
+
+	// Cap the download: a favicon has no business being large.
+	_, err = io.Copy(file, io.LimitReader(resp.Body, 5<<20))
+	file.Close()
+	if err != nil {
+		cleanup()
+		return "", noop
+	}
+
+	return file.Name(), cleanup
+}
+
 func (y *YekongaData) initializerSocketRoutes() {
 
 	y.Get("/yekonga.io/yekonga.io.js", func(req *Request, res *Response) {
@@ -418,22 +590,29 @@ func (y *YekongaData) initializerSocketRoutes() {
 		(*res.httpResponseWriter).Header().Set("access-control-allow-origin", "*")
 		(*res.httpResponseWriter).Header().Set("access-control-allow-headers", "content-type, authorization, x-requested-with, x-csrf-token, timezone, upgrade-insecure-requests")
 
+		console.Error("/yekonga.io/", req.Body())
 		y.socketServer.ServeWS(req, res)
 	})
 }
 
-func runCustomCSS(y *YekongaData) Handler {
+// runCustomCSS serves the SetCustomCSS output. With themeFallback, a missing
+// or empty custom CSS is replaced by the tenant's (or default) theme variables.
+func runCustomCSS(y *YekongaData, themeFallback bool) Handler {
 	return func(req *Request, res *Response) {
-		content := "/* @charset \"UTF-8\"; */" +
-			"" +
-			""
+		content := "/* @charset \"UTF-8\"; */\n"
+		css := ""
 
 		custom, err := y.CustomCSS(req, res)
 		if err == nil && helper.IsNotEmpty(custom) {
 			if str, ok := custom.(string); ok {
-				content += str
+				css = str
 			}
 		}
+
+		if themeFallback && strings.TrimSpace(css) == "" {
+			css = ThemeCSS(y.requestTheme(req), req.Client().OriginDomain())
+		}
+		content += css
 
 		res.SetHeader("Cache-Control", "public, max-age=0")
 		res.SetHeader("content-type", "text/css; charset=utf-8")
@@ -506,178 +685,105 @@ func uploadExcelFileHandler(w http.ResponseWriter, r *http.Request) {
 		"csv":    fileData,
 	}
 
-	// 4. Encode directly to the response writer
+	// 3. Encode directly to the response writer
 	if err := json.NewEncoder(w).Encode(data); err != nil {
 		// If encoding fails, we can't change the header anymore,
 		// but we can log the error.
 		fmt.Println("Error encoding JSON:", err)
-		fmt.Fprintf(w, err.Error())
+		fmt.Fprint(w, err.Error())
 	}
 }
 
-func uploadFileHandler(w http.ResponseWriter, r *http.Request) {
+// parseUploadForm checks the request is multipart and parses it, writing the
+// error response itself when it fails.
+func parseUploadForm(w http.ResponseWriter, r *http.Request) bool {
 	contentType := r.Header.Get("Content-Type")
 	if !strings.HasPrefix(contentType, "multipart/form-data") {
 		http.Error(w, "Expected multipart/form-data", http.StatusUnsupportedMediaType)
-		return
+		return false
 	}
 
 	// to account for form headers and boundaries.
 	maxUploadSize := int64(310 << 20) // ~310 MB
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
 
-	// 1. Parse the multipart form (max 32MB in memory)
-	err := r.ParseMultipartForm(32 << 20)
-
-	if err != nil {
+	// Parse the multipart form (max 32MB in memory)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		console.Error(err.Error())
 		http.Error(w, "Form too large", http.StatusBadRequest)
+		return false
+	}
+
+	return true
+}
+
+func writeUploadedFiles(w http.ResponseWriter, fileNames []string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+
+	data := map[string]interface{}{
+		"status": "success",
+		"files":  fileNames,
+	}
+
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		console.Error("Error encoding JSON:", err.Error())
+	}
+}
+
+// uploadTenantId is the tenant an upload belongs to ("" for none).
+func uploadTenantId(req *Request) string {
+	if tenantId := req.TenantId(); helper.IsNotEmpty(tenantId) {
+		return helper.ToString(tenantId)
+	}
+	return ""
+}
+
+// uploadFileHandler stores the single file sent as "file" with the
+// configured storage driver (config.storage) and returns its URL.
+func (y *YekongaData) uploadFileHandler(w http.ResponseWriter, req *Request) {
+	r := req.HttpRequest
+	if !parseUploadForm(w, r) {
 		return
 	}
 
-	fileNames := []string{}
-	// 2. Retrieve the file from form data
-	file, handler, err := r.FormFile("file")
-
+	_, fileHeader, err := r.FormFile("file")
 	if err != nil {
 		console.Error(err.Error())
 		http.Error(w, "Error retrieving the file", http.StatusBadRequest)
 		return
 	}
-	defer file.Close()
 
-	// 3. Create the destination directory if it doesn't exist
-	uploadDir := filepath.Join(helper.GetPath("public"), "uploads")
-	os.MkdirAll(uploadDir, os.ModePerm)
-
-	fileExt := filepath.Ext(handler.Filename)
-	// 4. Create a local file to save the uploaded data
-	savedFile := filepath.Join(uploadDir, helper.GetHexString(24)+fileExt)
-	dst, err := os.Create(savedFile)
+	uploadedUrl, err := y.saveUploadedFile(fileHeader, r.Host, uploadTenantId(req))
 	if err != nil {
+		console.Error("upload:", err.Error())
 		http.Error(w, "Error saving the file", http.StatusInternalServerError)
 		return
 	}
-	defer dst.Close()
-	uploadedUrl := helper.GetBaseUrl("uploads/"+filepath.Base(dst.Name()), r.Host)
-	fileNames = append(fileNames, uploadedUrl)
 
-	if helper.Contains([]string{".png", ".jpg", ".jpeg", "webp"}, fileExt) {
-		// 5️⃣  Convert WebP input → JPEG output (WebP decode is supported)
-		helper.ResizeFile(savedFile, savedFile, helper.ResizeOptions{
-			MaxWidth: 900,
-			// OutputFormat: "png",
-			Quality: 80,
-		})
-	}
-
-	// 5. Copy the uploaded file to the destination
-	if _, err := io.Copy(dst, file); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// 1. Set the header so the client (Vue/Postman) knows it's JSON
-	w.Header().Set("Content-Type", "application/json")
-
-	// 2. Prepare your data
-	data := map[string]interface{}{
-		"status": "success",
-		"files":  fileNames,
-	}
-
-	// 4. Encode directly to the response writer
-	if err := json.NewEncoder(w).Encode(data); err != nil {
-		// If encoding fails, we can't change the header anymore,
-		// but we can log the error.
-		fmt.Println("Error encoding JSON:", err)
-		fmt.Fprintf(w, err.Error())
-	}
+	writeUploadedFiles(w, []string{uploadedUrl})
 }
 
-func uploadMultipleFileHandler(w http.ResponseWriter, r *http.Request) {
-	contentType := r.Header.Get("Content-Type")
-	if !strings.HasPrefix(contentType, "multipart/form-data") {
-		http.Error(w, "Expected multipart/form-data", http.StatusUnsupportedMediaType)
+// uploadMultipleFileHandler stores every file sent as "files" with the
+// configured storage driver (config.storage) and returns their URLs.
+func (y *YekongaData) uploadMultipleFileHandler(w http.ResponseWriter, req *Request) {
+	r := req.HttpRequest
+	if !parseUploadForm(w, r) {
 		return
 	}
 
-	// to account for form headers and boundaries.
-	maxUploadSize := int64(310 << 20) // ~310 MB
-	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
-
-	// 1. Parse the multipart form (max 32MB in memory)
-	err := r.ParseMultipartForm(32 << 20)
-	if err != nil {
-		http.Error(w, "Forms too large", http.StatusBadRequest)
-		return
-	}
-
-	// 2. Get the files from the specific key
-	fileNames := []string{}
 	files := r.MultipartForm.File["files"]
-
-	uploadDir := filepath.Join(helper.GetPath("public"), "uploads")
-	os.MkdirAll(uploadDir, os.ModePerm)
+	fileNames := make([]string, 0, len(files))
 
 	for _, fileHeader := range files {
-		// Open the uploaded file
-		file, err := (*fileHeader).Open()
+		uploadedUrl, err := y.saveUploadedFile(fileHeader, r.Host, uploadTenantId(req))
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		defer file.Close()
-
-		// 3. Create destination path
-		fileExt := filepath.Ext(fileHeader.Filename)
-		dstPath := filepath.Join(uploadDir, helper.GetHexString(24)+fileExt)
-		dst, err := os.Create(dstPath)
-		if err != nil {
-			console.Log("Saving file to:", err.Error())
-
+			console.Error("upload:", fileHeader.Filename, err.Error())
 			http.Error(w, "Unable to save file", http.StatusInternalServerError)
 			return
 		}
-		defer dst.Close()
-
-		console.Log("Saving file to:", dstPath)
-		// 4. Copy the data
-		if _, err := io.Copy(dst, file); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-
-		if helper.Contains([]string{".png", ".jpg", ".jpeg", "webp"}, fileExt) {
-			helper.ResizeFile(dstPath, dstPath, helper.ResizeOptions{
-				MaxWidth: 900,
-				// OutputFormat: "png",
-				Quality: 80,
-			})
-		}
-
-		uploadedUrl := helper.GetBaseUrl("uploads/"+filepath.Base(dstPath), r.Host)
 		fileNames = append(fileNames, uploadedUrl)
-
-		fmt.Printf("Saved: %s\n", fileHeader.Filename)
 	}
 
-	// 1. Set the header so the client (Vue/Postman) knows it's JSON
-	w.Header().Set("Content-Type", "application/json")
-
-	// 2. Prepare your data
-	data := map[string]interface{}{
-		"status": "success",
-		"files":  fileNames,
-	}
-
-	w.WriteHeader(http.StatusOK)
-
-	// 4. Encode directly to the response writer
-	if err := json.NewEncoder(w).Encode(data); err != nil {
-		// If encoding fails, we can't change the header anymore,
-		// but we can log the error.
-		fmt.Println("Error encoding JSON:", err)
-		fmt.Fprintf(w, err.Error())
-	}
+	writeUploadedFiles(w, fileNames)
 }

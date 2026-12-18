@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	_ "image/gif"  // register decoder for QR icons
+	_ "image/jpeg" // register decoder for QR icons
 	"image/png"
 	"io"
 	"log"
+	"maps"
 	"math/rand"
 	"net"
 	"net/http"
@@ -108,27 +111,78 @@ func IsMapList(data interface{}) bool {
 	return false
 }
 
+// ToDataMap converts any map-like value into a DataMap.
+// It unwraps any depth of pointers/interfaces and supports named map types
+// (bson.M, datatype.DataMap, ...), and maps with non-string keys
+// (e.g. map[interface{}]interface{} from YAML).
+// It also accepts JSON ([]byte, json.RawMessage, string) holding an object.
+// Returns an empty DataMap if the input can't be converted.
 func ToDataMap(input interface{}) datatype.DataMap {
-	result := make(map[string]interface{})
+	// Fast paths: no reflection needed.
+	switch v := input.(type) {
+	case nil:
+		return datatype.DataMap{}
+	case datatype.DataMap:
+		return maps.Clone(v)
+	case map[string]interface{}:
+		return datatype.DataMap(maps.Clone(v))
+	case []byte:
+		return fromJSON(v)
+	case json.RawMessage:
+		return fromJSON(v)
+	case string:
+		return fromJSON([]byte(v))
+	}
 
 	value := reflect.ValueOf(input)
 
-	if value.Kind() != reflect.Map {
-		if value.Kind() == reflect.Ptr {
-			if !value.IsNil() {
-				value = value.Elem()
+	// Unwrap pointers and interfaces at any depth.
+	for value.IsValid() && (value.Kind() == reflect.Ptr || value.Kind() == reflect.Interface) {
+		if value.IsNil() {
+			return datatype.DataMap{}
+		}
+		value = value.Elem()
+	}
+
+	if !value.IsValid() || value.Kind() != reflect.Map {
+		// Last resort: structs etc. via JSON round-trip (respects json tags).
+		if value.IsValid() && value.Kind() == reflect.Struct {
+			if b, err := json.Marshal(value.Interface()); err == nil {
+				return fromJSON(b)
 			}
-		} else {
-			console.Error("input must be a map => input:", input)
 		}
+		console.Error("ToDataMap: input must be a map, got:", fmt.Sprintf("%T", input))
+		return datatype.DataMap{}
 	}
 
-	if value.Kind() == reflect.Map {
-		for _, key := range value.MapKeys() {
-			result[fmt.Sprintf("%v", key.Interface())] = value.MapIndex(key).Interface()
-		}
+	result := make(datatype.DataMap, value.Len())
+	iter := value.MapRange()
+	for iter.Next() {
+		result[keyToString(iter.Key())] = iter.Value().Interface()
 	}
+	return result
+}
 
+// keyToString turns any map key into a string, unwrapping interface keys.
+func keyToString(k reflect.Value) string {
+	for k.Kind() == reflect.Interface && !k.IsNil() {
+		k = k.Elem()
+	}
+	if k.Kind() == reflect.String {
+		return k.String() // faster than Sprintf, and correct for named string types
+	}
+	return fmt.Sprintf("%v", k.Interface())
+}
+
+func fromJSON(b []byte) datatype.DataMap {
+	result := datatype.DataMap{}
+	if len(b) == 0 {
+		return result
+	}
+	if err := json.Unmarshal(b, &result); err != nil {
+		console.Error("ToDataMap: invalid JSON object:", err)
+		return datatype.DataMap{}
+	}
 	return result
 }
 
@@ -158,9 +212,12 @@ func ToInt(value interface{}) int {
 	} else if v, ok := value.(int); ok {
 		number = v
 	} else if IsNumeric(value) {
-		n, err := strconv.ParseInt(fmt.Sprintf("%v", value), 32, 64)
-		if err == nil {
+		text := fmt.Sprintf("%v", value)
+		// Base 10: other integer types (int32, int64, ...) print as decimal.
+		if n, err := strconv.ParseInt(text, 10, 64); err == nil {
 			number = int(n)
+		} else if f, err := strconv.ParseFloat(text, 64); err == nil {
+			number = int(f)
 		}
 	}
 
@@ -232,6 +289,12 @@ func ToByte(data interface{}) []byte {
 
 // JSON file and converts it to a map
 func ToMap[T any](data interface{}) map[string]T {
+	// Map inputs are converted directly: this runs per resolver call and per
+	// row, and the result is identical to the JSON round-trip below.
+	if result, handled := toMapFast[T](data); handled {
+		return result
+	}
+
 	var result map[string]T
 	var dataByte []byte
 	if s, ok := data.(string); ok {
@@ -537,7 +600,7 @@ func SortMap[T interface{}](options map[string]T) map[string]T {
 	fmt.Println("Sorted by Value:", keys)
 	newOptions := make(map[string]T)
 	for _, k := range keys {
-		fmt.Printf("%s: %s\n", k, options[k])
+		fmt.Printf("%s: %v\n", k, options[k])
 		newOptions[k] = options[k]
 	}
 
@@ -579,8 +642,7 @@ func ToSlug(s string) string {
 	s = ToUnderscore(s)
 
 	// Replace non-alphanumeric characters with hyphens
-	re := regexp.MustCompile(`[^a-z0-9]+`)
-	s = re.ReplaceAllString(s, "-")
+	s = reSlugInvalid.ReplaceAllString(s, "-")
 
 	// Trim leading and trailing hyphens
 	s = strings.Trim(s, "-")
@@ -645,11 +707,9 @@ func ToUnderscore(text string) string {
 
 	// 3. Replace spaces and hyphens with a single underscore
 	// Example: "hello-world thing" -> "hello_world_thing"
-	reSeparator := regexp.MustCompile("[\\s-]+")
 	t = reSeparator.ReplaceAllString(t, "_")
 
 	// 4. Remove any multiple consecutive underscores resulting from the previous steps
-	reMultipleUnderscores := regexp.MustCompile("_+")
 	t = reMultipleUnderscores.ReplaceAllString(t, "_")
 
 	// 5. Remove leading and trailing underscores
@@ -675,8 +735,7 @@ func ToTitle(s string) string {
 	s = ToUnderscore(s)
 
 	// Step 2: collapse multiple underscores → single space
-	re := regexp.MustCompile(`_+`)
-	s = re.ReplaceAllString(s, " ")
+	s = reMultipleUnderscores.ReplaceAllString(s, " ")
 
 	// Step 3: trim and split into words
 	s = strings.TrimSpace(s)
@@ -700,6 +759,18 @@ func ToTitle(s string) string {
 	return strings.Join(titleWords, " ")
 }
 
+// Compiled once: these run on hot paths (trigger lookups, URL building,
+// tenant resolution), and compiling per call costs microseconds each time.
+var (
+	reSlugInvalid         = regexp.MustCompile(`[^a-z0-9]+`)
+	reSeparator           = regexp.MustCompile(`[\s-]+`)
+	reMultipleUnderscores = regexp.MustCompile(`_+`)
+	reHttpScheme          = regexp.MustCompile(`http(s?)://`)
+	reMainDomain          = regexp.MustCompile(`((.*)[.])?([a-zA-Z0-9-_]{3,}[.]([a-z]{2,3}([.][a-z]{2,})?))`)
+	reEmail               = regexp.MustCompile(`^(([^<>()[\]\\.,;:\s@"]+(\.[^<>()[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$`)
+	rePhone               = regexp.MustCompile(`(?im)^[\+]?[(]?[0-9]{3}[)]?[-\s\.]?[0-9]{3}[-\s\.]?[0-9]{4,6}$`)
+)
+
 // Pluralization rules
 var pluralRules = []struct {
 	pattern *regexp.Regexp
@@ -711,16 +782,27 @@ var pluralRules = []struct {
 	{regexp.MustCompile("$"), "s"},                   // Default rule: add "s"
 }
 
-// Singularization rules
+// Singularization rules.
+//
+// A model's name is singularized more than once on the way to its GraphQL
+// types, so a rule's result must be a word no rule changes again. The "ses"
+// and "ss" rules are there for that: without them "courses" became "cours",
+// then "cour", and "address" became "addres". They only match words that used
+// to come out wrong, so no name that worked before is spelled differently now.
+// Words whose singular ends in a single "s" (status, bus, gas) still have no
+// stable form: name such a collection differently.
 var singularRules = []struct {
 	pattern *regexp.Regexp
 	replace string
 }{
-	{regexp.MustCompile("ies$"), "y"},                // e.g., cities → city
-	{regexp.MustCompile("ves$"), "f"},                // e.g., knives → knife
-	{regexp.MustCompile("eases$"), "ease"},           // e.g., releases → release
-	{regexp.MustCompile("(s|sh|ch|x|z)es$"), "${1}"}, // e.g., boxes → box
-	{regexp.MustCompile("s$"), ""},                   // Default rule: remove "s"
+	{regexp.MustCompile("ies$"), "y"},      // e.g., cities → city
+	{regexp.MustCompile("ves$"), "f"},      // e.g., knives → knife
+	{regexp.MustCompile("eases$"), "ease"}, // e.g., releases → release
+	{regexp.MustCompile("(?i)(gas|alias|canvas|atlas|bias|lens|iris|cris|diagnos|prognos)es$"), "${1}"}, // singular ends in "s", not "se"
+	{regexp.MustCompile("(r|n|a|o|i|au|ou)ses$"), "${1}se"},                                             // e.g., courses → course, cases → case, houses → house
+	{regexp.MustCompile("(s|sh|ch|x|z)es$"), "${1}"},                                                    // e.g., boxes → box, addresses → address
+	{regexp.MustCompile("(ss)$"), "${1}"},                                                               // e.g., address stays address
+	{regexp.MustCompile("s$"), ""},                                                                      // Default rule: remove "s"
 }
 
 // Pluralize converts a singular noun to its plural form
@@ -788,6 +870,65 @@ func LoadJSONFile(filename string) (map[string]interface{}, error) {
 	}
 
 	return data, nil
+}
+
+func IsIP(value string) bool {
+	value = strings.TrimSpace(value)
+
+	// First, check if it's a plain IPv4 or IPv6 address.
+	if net.ParseIP(value) != nil {
+		return true
+	}
+
+	// Otherwise, check if it contains an IP and port.
+	host, port, err := net.SplitHostPort(value)
+	if err != nil {
+		return false
+	}
+
+	if net.ParseIP(host) == nil {
+		return false
+	}
+
+	// Validate port (0–65535).
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 0 || p > 65535 {
+		return false
+	}
+
+	return true
+}
+
+func HasIP(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+
+	// Add scheme if missing.
+	if !strings.Contains(value, "://") {
+		value = "//" + value
+	}
+
+	u, err := url.Parse(value)
+	if err != nil {
+		return false
+	}
+
+	host := u.Hostname()
+	if net.ParseIP(host) == nil {
+		return false
+	}
+
+	// Validate port if provided.
+	if port := u.Port(); port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return false
+		}
+	}
+
+	return true
 }
 
 func GetClientIP(req *http.Request) string {
@@ -912,10 +1053,10 @@ func (wc *writeCounter) Write(p []byte) (int, error) {
 //   - Timeout
 //   - Resume (optional, see note below)
 //   - Automatic directory creation
-func DownloadFile(url, destPath string, progress func(downloaded, total int64)) error {
+func DownloadFile(url, destPath string, progress func(downloaded, total int64)) (interface{}, error) {
 	// Create directory if not exists
 	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
-		return fmt.Errorf("failed to create directory: %w", err)
+		return nil, fmt.Errorf("failed to create directory: %w", err)
 	}
 
 	// Create HTTP client with timeout
@@ -927,12 +1068,12 @@ func DownloadFile(url, destPath string, progress func(downloaded, total int64)) 
 	var totalSize int64
 	headResp, err := client.Head(url)
 	if err != nil {
-		return fmt.Errorf("HEAD request failed: %w", err)
+		return nil, fmt.Errorf("HEAD request failed: %w", err)
 	}
 	defer headResp.Body.Close()
 
 	if headResp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HEAD request failed with status: %s", headResp.Status)
+		return nil, fmt.Errorf("HEAD request failed with status: %s", headResp.Status)
 	}
 
 	if cl := headResp.Header.Get("Content-Length"); cl != "" {
@@ -944,18 +1085,18 @@ func DownloadFile(url, destPath string, progress func(downloaded, total int64)) 
 	// GET request to download
 	resp, err := client.Get(url)
 	if err != nil {
-		return fmt.Errorf("GET request failed: %w", err)
+		return nil, fmt.Errorf("GET request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bad status: %s", resp.Status)
+		return nil, fmt.Errorf("bad status: %s", resp.Status)
 	}
 
 	// Create output file
 	out, err := os.Create(destPath)
 	if err != nil {
-		return fmt.Errorf("failed to create file: %w", err)
+		return nil, fmt.Errorf("failed to create file: %w", err)
 	}
 	defer out.Close()
 
@@ -965,10 +1106,10 @@ func DownloadFile(url, destPath string, progress func(downloaded, total int64)) 
 		progress: progress,
 	}
 	if _, err = io.Copy(out, io.TeeReader(resp.Body, counter)); err != nil {
-		return fmt.Errorf("download failed: %w", err)
+		return nil, fmt.Errorf("download failed: %w", err)
 	}
 
-	return nil
+	return nil, nil
 }
 
 // FileExists checks if a file exists
@@ -1005,9 +1146,9 @@ func ConvertCalculatedValue(value interface{}) interface{} {
 		if v, ok := value.(string); ok {
 			vi, _ := strconv.ParseFloat(v, 64)
 			return vi
-		} else {
-			return v
 		}
+
+		return value
 	}
 
 	return GetTimestamp(value)
@@ -1414,7 +1555,6 @@ func GetChildRelativeName(parent string, collection string, primaryKey string, f
 }
 
 func GetParentRelativeName(collection string, primaryKey string, foreignKey string) string {
-
 	var classVariable = ToVariable(foreignKey)
 	var testKey = ToUnderscore(foreignKey)
 
@@ -1462,34 +1602,29 @@ func HomeDirectory(name string) string {
 }
 
 func GetBaseUrl(str string, domain string) string {
-	ip, _ := GetLocalIP()
+	if reHttpScheme.MatchString(str) {
+		return str
+	}
+
 	port := 80
 	prefix := ""
-	if IsNotEmpty(config.Config) {
+	if config.Config != nil {
 		port = config.Config.Ports.Server
 		prefix = config.Config.BaseUrl
 	}
 
-	if IsEmpty(domain) {
+	// Only look up the local IP when there's no domain to use: it hits the
+	// network interfaces, and this runs once per file field per row.
+	if domain == "" {
+		ip, _ := GetLocalIP()
 		domain = fmt.Sprintf("%s:%d", ip, port)
-	}
-
-	if IsNotEmpty(config.Config) && config.Config.Ports.Secure {
-		port = config.Config.Ports.SSLServer
-	}
-
-	if regexp.MustCompile(`http(s?)://`).MatchString(str) {
-		return str
 	}
 
 	return "https://" + domain + strings.TrimSuffix(prefix, "/") + "/" + strings.TrimPrefix(strings.TrimSuffix(str, "/"), "/")
 }
 
 func GetMainDomain(value string) *string {
-	// Regex pattern (Go uses RE2, no named groups support like JS)
-	reg := regexp.MustCompile(`((.*)[.])?([a-zA-Z0-9-_]{3,}[.]([a-z]{2,3}([.][a-z]{2,})?))`)
-
-	matches := reg.FindStringSubmatch(value)
+	matches := reMainDomain.FindStringSubmatch(value)
 
 	// matches[3] corresponds to the "domain" group in your JS regex
 	if len(matches) > 3 && matches[3] != "" {
@@ -1658,6 +1793,55 @@ func GetValueOfList(data interface{}, key string) []interface{} {
 }
 
 func GetMapValue(data interface{}, key string) interface{} {
+	// Plain maps are read directly. The generic path below copies the whole
+	// map via reflection just to read one key, and this runs hundreds of
+	// times per request.
+	var m map[string]interface{}
+	switch x := data.(type) {
+	case map[string]interface{}:
+		m = x
+	case datatype.DataMap:
+		m = x
+	case *datatype.DataMap:
+		if x == nil {
+			return nil
+		}
+		m = *x
+	case *map[string]interface{}:
+		if x == nil {
+			return nil
+		}
+		m = *x
+	case bson.M:
+		m = x
+	case bson.D:
+		// Nested MongoDB documents decode as bson.D, an ordered key/value list.
+		first, rest, nested := strings.Cut(key, ".")
+		for _, e := range x {
+			if e.Key == first {
+				if !nested {
+					return e.Value
+				}
+				return GetMapValue(e.Value, rest)
+			}
+		}
+
+		return nil
+	}
+
+	if m != nil {
+		first, rest, nested := strings.Cut(key, ".")
+
+		if vi, ok := m[first]; ok {
+			if !nested {
+				return vi
+			}
+			return GetMapValue(vi, rest)
+		}
+
+		return nil
+	}
+
 	if str, ok := data.(string); ok {
 		var d map[string]interface{}
 		if err := json.Unmarshal([]byte(str), &d); err == nil {
@@ -1681,11 +1865,6 @@ func GetMapValue(data interface{}, key string) interface{} {
 		} else {
 			localData = data
 		}
-	}
-
-	if key == "data.clients" {
-		console.Error(TypeOf(localData))
-		console.Info("GetMapValue", IsMap(localData), first, keys, localData)
 	}
 
 	if IsMap(localData) {
@@ -2004,8 +2183,7 @@ func Request(method string, url string, headers map[string]string, body interfac
 
 func ValidateEmail(email interface{}) bool {
 	if v, ok := email.(string); ok {
-		re := regexp.MustCompile(`^(([^<>()[\]\\.,;:\s@"]+(\.[^<>()[\]\\.,;:\s@"]+)*)|(".+"))@((\[[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\])|(([a-zA-Z\-0-9]+\.)+[a-zA-Z]{2,}))$`)
-		return re.MatchString(strings.ToLower(v))
+		return reEmail.MatchString(strings.ToLower(v))
 	}
 
 	return false
@@ -2022,8 +2200,7 @@ func IsPhone(value interface{}) bool {
 		}
 		v = FormatPhone(v) // Assuming formatPhone is defined elsewhere
 
-		phone := regexp.MustCompile(`(?im)^[\+]?[(]?[0-9]{3}[)]?[-\s\.]?[0-9]{3}[-\s\.]?[0-9]{4,6}$`)
-		return phone.MatchString(v)
+		return rePhone.MatchString(v)
 
 	}
 
@@ -2071,6 +2248,45 @@ func FormatPhone(phone interface{}) string {
 
 func PhoneFormat(phone interface{}) string {
 	return FormatPhone(phone)
+}
+
+func Dashed(value any, options ...map[string]any) string {
+	length := 3
+	separator := "-"
+
+	if len(options) > 0 {
+		if l, ok := options[0]["len"].(int); ok && l > 0 {
+			length = l
+		}
+
+		if s, ok := options[0]["sep"].(string); ok && s != "" {
+			separator = s
+		} else if s, ok := options[0]["char"].(string); ok && s != "" {
+			separator = s
+		} else if s, ok := options[0]["chr"].(string); ok && s != "" {
+			separator = s
+		}
+	}
+
+	if value == nil {
+		return ""
+	}
+
+	str := fmt.Sprintf("%v", value)
+
+	var parts []string
+
+	for i := 0; i < len(str); i += length {
+		end := i + length
+
+		if end > len(str) {
+			end = len(str)
+		}
+
+		parts = append(parts, str[i:end])
+	}
+
+	return strings.Join(parts, separator)
 }
 
 func GetRandomString(length int, mode string) string {
@@ -2153,22 +2369,54 @@ func IsDevelopment() bool {
 	return !IsProduction()
 }
 
-func GenerateQR(content string, outputPath interface{}) error {
+func GenerateQR(content string, outputPath interface{}) ([]byte, error) {
 	return GenerateQRWithIcon(content, "", outputPath)
 }
 
-func GenerateQRWithIcon(content string, iconPath string, outputPath interface{}) error {
+// GenerateQRWithIcon writes a QR code to outputPath, optionally with an icon in
+// the center. The format follows the output extension: ".svg" writes an SVG,
+// anything else writes a PNG. An empty outputPath writes a PNG with a random name.
+func GenerateQRWithIcon(content string, iconPath string, outputPath interface{}) ([]byte, error) {
 	size := 512
 	padding := 10
 	// 1. Generate QR Code
 	// Use High recovery level (qrcode.High) because the icon will obstruct part of the data.
 	qr, err := qrcode.New(content, qrcode.High)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Remove default border
 	qr.DisableBorder = true
 
+	if IsEmpty(outputPath) {
+		outputPath = GetPath("./" + UUID() + ".png")
+	}
+
+	output := ToString(outputPath)
+
+	var data []byte
+	if strings.EqualFold(filepath.Ext(output), ".svg") {
+		data, err = qrToSVG(qr, iconPath, size, padding)
+	} else {
+		data, err = qrToPNG(qr, iconPath, size, padding)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if IsNotEmpty(outputPath) {
+		os.MkdirAll(filepath.Dir(output), os.ModePerm)
+		// Save to file
+		if err := os.WriteFile(output, data, 0644); err != nil {
+			console.Warn("Create", output, err.Error())
+			return nil, err
+		}
+	}
+
+	return data, nil
+}
+
+func qrToPNG(qr *qrcode.QRCode, iconPath string, size int, padding int) ([]byte, error) {
 	// Create the QR image (e.g., 512x512)
 	qrImg := qr.Image(size)
 
@@ -2194,7 +2442,7 @@ func GenerateQRWithIcon(content string, iconPath string, outputPath interface{})
 		draw.Over,
 	)
 
-	if IsNotEmpty(iconPath) {
+	if IsNotEmpty(iconPath) && FileExists(iconPath) {
 		// 2. Resize Icon (Icon should be ~15-20% of the QR code size)
 		iconSize := uint(qrImg.Bounds().Dx() / 5)
 
@@ -2207,13 +2455,13 @@ func GenerateQRWithIcon(content string, iconPath string, outputPath interface{})
 		// 4. Open the Favicon/Icon
 		file, err := os.Open(iconPath)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		defer file.Close()
 
 		iconImg, _, err := image.Decode(file)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		// Draw a white background for the icon
 		whiteRect := image.Rect(0, 0, int(iconSize)+16, int(iconSize)+16)
@@ -2227,22 +2475,65 @@ func GenerateQRWithIcon(content string, iconPath string, outputPath interface{})
 		draw.Draw(finalImg, scaledIcon.Bounds().Add(offset), scaledIcon, image.Point{}, draw.Over)
 	}
 
-	if IsEmpty(outputPath) {
-		outputPath = GetPath("./" + UUID() + ".png")
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, finalImg); err != nil {
+		return nil, err
 	}
 
-	output := ToString(outputPath)
-	os.MkdirAll(filepath.Dir(output), os.ModePerm)
+	return buf.Bytes(), nil
+}
 
-	// 6. Save to file
-	out, err := os.Create(output)
-	if err != nil {
-		console.Warn("Create", output, err.Error())
-		return err
+func qrToSVG(qr *qrcode.QRCode, iconPath string, size int, padding int) ([]byte, error) {
+	bitmap := qr.Bitmap()
+	modules := len(bitmap)
+	newSize := size + (padding * 2)
+
+	// Dark modules as one path in module units, merging horizontal runs
+	var d strings.Builder
+	for y, row := range bitmap {
+		for x := 0; x < len(row); {
+			if !row[x] {
+				x++
+				continue
+			}
+			run := 1
+			for x+run < len(row) && row[x+run] {
+				run++
+			}
+			fmt.Fprintf(&d, "M%d %dh%dv1h-%dz", x, y, run, run)
+			x += run
+		}
 	}
-	defer out.Close()
 
-	return png.Encode(out, finalImg)
+	var buf bytes.Buffer
+	fmt.Fprintf(&buf, `<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" shape-rendering="crispEdges">`, newSize, newSize, newSize, newSize)
+	fmt.Fprintf(&buf, `<rect width="%d" height="%d" fill="#ffffff"/>`, newSize, newSize)
+	fmt.Fprintf(&buf, `<path transform="translate(%d %d) scale(%s)" fill="#000000" d="%s"/>`,
+		padding, padding, strconv.FormatFloat(float64(size)/float64(modules), 'f', -1, 64), d.String())
+
+	if IsNotEmpty(iconPath) {
+		// Icon is ~20% of the QR code size, centered on a white square
+		iconSize := size / 5
+		offset := (newSize - iconSize) / 2
+
+		data, err := os.ReadFile(iconPath)
+		if err != nil {
+			return nil, err
+		}
+
+		mimeType := http.DetectContentType(data)
+		if strings.EqualFold(filepath.Ext(iconPath), ".svg") {
+			mimeType = "image/svg+xml"
+		}
+
+		fmt.Fprintf(&buf, `<rect x="%d" y="%d" width="%d" height="%d" fill="#ffffff"/>`, offset-8, offset-8, iconSize+16, iconSize+16)
+		fmt.Fprintf(&buf, `<image x="%d" y="%d" width="%d" height="%d" preserveAspectRatio="xMidYMid meet" href="data:%s;base64,%s"/>`,
+			offset, offset, iconSize, iconSize, mimeType, base64.StdEncoding.EncodeToString(data))
+	}
+
+	buf.WriteString(`</svg>`)
+
+	return buf.Bytes(), nil
 }
 
 func ToBase64Image(filePath string) string {
@@ -2250,14 +2541,15 @@ func ToBase64Image(filePath string) string {
 		fileDist := GetPath("./tmp/" + UUID() + path.Ext(filePath))
 		DownloadFile(filePath, fileDist, func(downloaded int64, total int64) {})
 		defer RemoveFile(fileDist)
-
+		console.Log("fileDist", fileDist)
 		filePath = fileDist
 	}
 
 	// Read file
 	data, err := os.ReadFile(filePath)
 	if err != nil {
-		panic(err)
+		console.Log("fileDist", err)
+		return ""
 	}
 
 	// Detect mime type from extension

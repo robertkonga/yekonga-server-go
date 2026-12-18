@@ -20,9 +20,17 @@ func runDefaultCloudFunctions() {
 	if config.HasTenant {
 		_protectSensitiveDataModel(DefaultTenantDatabaseStructure)
 
+		if config.HasTenantProfile {
+			_protectSensitiveDataModel(DefaultTenantProfileDatabaseStructure)
+		}
+
 		if config.HasTenantBilling {
 			_protectSensitiveDataModel(DefaultBillingDatabaseStructure)
 		}
+	}
+
+	if (config.HasTenant && config.HasTenantBilling) || config.HasPaymentModule {
+		_protectSensitiveDataModel(DefaultPaymentDatabaseStructure)
 	}
 
 }

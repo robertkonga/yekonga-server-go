@@ -176,6 +176,10 @@ func (p *StringParser) parseSelectionSet(prefix string, root bool, keys *[]strin
 			continue
 		}
 
+		if prefix+key == "customFormValues.value" || prefix+key == "customFormValues.customForm.label" {
+			continue
+		}
+
 		// Leaf field: emit with whatever prefix this level carries.
 		*keys = append(*keys, prefix+key)
 	}

@@ -8,7 +8,6 @@ import (
 
 	"github.com/robertkonga/yekonga-server-go/datatype"
 	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
 	localDB "github.com/robertkonga/yekonga-server-go/plugins/database/db"
 )
 
@@ -556,22 +555,15 @@ func (con *localDbConnection) where() interface{} {
 						case "exists":
 							if exists, ok := vii.(bool); ok {
 								if exists {
-									// filters[k]["$exists"] = true
-									// filters[k]["$nin"] = []interface{}{nil}
+									filters["and"] = append(filters["and"], datatype.DataMap{
+										"has": []interface{}{k},
+									})
 								} else {
-									// filters["$or"] = []datatype.DataMap{}
-
-									// filters["$or"] = append(filters["$or"], map[string]datatype.DataMap{
-									// 	k: datatype.DataMap{
-									// 		"$exists": false,
-									// 	},
-									// })
-
-									// filters["$or"] = append(filters["$or"], map[string]datatype.DataMap{
-									// 	k: datatype.DataMap{
-									// 		"$nin": []interface{}{nil},
-									// 	},
-									// })
+									filters["and"] = append(filters["and"], datatype.DataMap{
+										"not": datatype.DataMap{
+											"has": []interface{}{k},
+										},
+									})
 								}
 							}
 						case "matchesRegex":
@@ -601,8 +593,7 @@ func (con *localDbConnection) where() interface{} {
 							})
 						}
 					} else {
-						logger.Info("where", 9)
-
+						// logger.Info("where", 9)
 					}
 				}
 			} else {

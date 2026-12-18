@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/robertkonga/yekonga-server-go/datatype"
 	"github.com/robertkonga/yekonga-server-go/helper"
@@ -18,6 +19,12 @@ import (
 	// "github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/transport/websocket"
 
 	"github.com/robertkonga/yekonga-server-go/plugins/websocket"
+)
+
+const (
+	maxMessageSize = 64 * 1024 // 64KB max message size
+	pingInterval   = 30 * time.Second
+	pongWait       = 60 * time.Second
 )
 
 // Easier to get running with CORS. Thanks for help @Vindexus and @erkie
@@ -36,13 +43,6 @@ func NewSocketServer(y *YekongaData) *SocketServer {
 	root.OnConnect(func(c *Client) {
 		console.Log("New client connected: %s (namespace: /)", c.ID)
 		c.EmitToClient("message", "Welcome to the YekongaGo WebSocket server!")
-
-		// c.On("chat_message", func(data interface{}) {
-		// 	console.Log("Received === chat_message from %s: %s", c.id, data)
-		// })
-
-		// c.EmitToClient("message", "Welcome to the Go WebSocket server!")
-		// c.EmitToClient("message", datatype.DataMap{"message": "robert"})
 	})
 
 	root.On("subscribe", func(c *Client, content interface{}) {
@@ -82,15 +82,33 @@ func NewSocketServer(y *YekongaData) *SocketServer {
 
 	root.On("graphql-request", func(c *Client, content interface{}) {
 		data := helper.ToMap[interface{}](content)
-		query := helper.GetMapString(data, "body.query")
-		variables := helper.GetMap(data, "body.variables")
 		listener := helper.GetMapString(data, "listener")
 
-		response := root.App.GraphQL(query, variables, c.Request, c.Response)
+		// With endToEndEncryption the body is an envelope, and so is the reply.
+		sealer, err := root.App.openSocketBody(data)
+		if err != nil {
+			root.EmitToClient(c, "graphql-response", datatype.DataMap{
+				"listener": listener,
+				"body":     datatype.DataMap{"errors": []datatype.DataMap{{"message": err.Error()}}},
+			})
+			return
+		}
+
+		query := helper.GetMapString(data, "body.query")
+		variables := helper.GetMap(data, "body.variables")
+
+		var body interface{} = root.App.GraphQL(query, variables, c.Request, c.Response)
+		if sealer != nil {
+			envelope, err := sealer.sealJSON(body)
+			if err != nil {
+				envelope = map[string]interface{}{"errors": []datatype.DataMap{{"message": "Encryption failed"}}}
+			}
+			body = envelope
+		}
 
 		root.EmitToClient(c, "graphql-response", datatype.DataMap{
 			"listener": listener,
-			"body":     response,
+			"body":     body,
 		})
 		// Yekonga.Cloud.runOnMessage(null, "graphql-request", data);
 	})
@@ -143,6 +161,9 @@ type Client struct {
 	conn          *websocket.Conn
 	send          chan []byte
 	eventHandlers map[string]func(data interface{})
+	pingTicker    *time.Ticker
+	done          chan struct{} // signal to stop ping goroutine
+	closeDone     sync.Once     // guard against multiple close calls
 
 	ID        string
 	Namespace *Namespace
@@ -248,6 +269,8 @@ func (s *SocketServer) ServeWS(req *Request, res *Response) {
 		conn:          conn,
 		send:          make(chan []byte, 256),
 		eventHandlers: make(map[string]func(data interface{})),
+		pingTicker:    time.NewTicker(pingInterval),
+		done:          make(chan struct{}),
 
 		ID:        clientID,
 		Namespace: namespace,
@@ -255,6 +278,14 @@ func (s *SocketServer) ServeWS(req *Request, res *Response) {
 		Request:   req,
 		Response:  res,
 	}
+
+	// Set message size and pong wait deadline
+	conn.SetReadLimit(maxMessageSize)
+	conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		conn.SetReadDeadline(time.Now().Add(pongWait))
+		return nil
+	})
 
 	namespace.addClient(client)
 
@@ -350,10 +381,23 @@ func (n *Namespace) EmitToClient(c *Client, event string, data interface{}) {
 		return
 	}
 
-	msg, err := json.Marshal(EventMessage{Event: event, Data: helper.ToByte((data))})
+	msg, err := encodeEvent(event, data)
 	if err != nil {
 		return
 	}
+
+	c.sendMessage(msg)
+}
+
+// encodeEvent builds the wire message for an event. Messages going to many
+// clients are encoded once and the same bytes sent to each.
+func encodeEvent(event string, data interface{}) ([]byte, error) {
+	return json.Marshal(EventMessage{Event: event, Data: helper.ToByte(data)})
+}
+
+// sendMessage queues an encoded message, dropping it if the client's buffer
+// is full rather than blocking the sender.
+func (c *Client) sendMessage(msg []byte) {
 	select {
 	case c.send <- msg:
 	default:
@@ -376,9 +420,7 @@ func (n *Namespace) SendToRoom(room, event string, data interface{}, exclude *Cl
 	}
 	n.mu.Unlock()
 
-	for _, client := range clientsInRoom {
-		n.EmitToClient(client, event, data)
-	}
+	n.sendToClients(clientsInRoom, event, data)
 }
 
 func (n *Namespace) Emit(event string, data interface{}, exclude *Client) {
@@ -389,22 +431,70 @@ func (n *Namespace) Emit(event string, data interface{}, exclude *Client) {
 }
 
 func (n *Namespace) Broadcast(event string, data interface{}, exclude *Client) {
+	n.BroadcastWhere(event, data, func(client *Client) bool {
+		if helper.IsEmpty(exclude) {
+			return true
+		}
+
+		return client != exclude
+	})
+}
+
+// BroadcastToTenant sends an event to the clients of tenantId and to clients
+// without a tenant (e.g. main-domain admin screens). An empty tenantId sends
+// to everyone.
+func (n *Namespace) BroadcastToTenant(tenantId string, event string, data interface{}) {
+	if tenantId == "" {
+		n.BroadcastWhere(event, data, func(*Client) bool { return true })
+		return
+	}
+
+	n.BroadcastWhere(event, data, func(client *Client) bool {
+		clientTenant := client.tenantId()
+		return helper.IsEmpty(clientTenant) || clientTenant == tenantId
+	})
+}
+
+func (n *Namespace) BroadcastWhere(event string, data interface{}, include func(*Client) bool) {
 	if n == nil {
 		return
 	}
 
 	n.mu.Lock()
-	allClients := make([]*Client, 0, len(n.Clients))
+	clients := make([]*Client, 0, len(n.Clients))
 	for _, client := range n.Clients {
-		if client != exclude {
-			allClients = append(allClients, client)
+		if include(client) {
+			clients = append(clients, client)
 		}
 	}
 	n.mu.Unlock()
 
-	for _, client := range allClients {
-		n.EmitToClient(client, event, data)
+	n.sendToClients(clients, event, data)
+}
+
+func (n *Namespace) sendToClients(clients []*Client, event string, data interface{}) {
+	if len(clients) == 0 {
+		return
 	}
+
+	msg, err := encodeEvent(event, data)
+	if err != nil {
+		return
+	}
+
+	for _, client := range clients {
+		client.sendMessage(msg)
+	}
+}
+
+// tenantId is the tenant the client connected as, resolved from its
+// connection request like any other request's; "" when it has none.
+func (c *Client) tenantId() string {
+	if c == nil || c.Request == nil {
+		return ""
+	}
+
+	return idString(c.Request.TenantId())
 }
 
 func (c *Client) On(event string, handler func(data interface{})) {
@@ -459,6 +549,9 @@ func (c *Client) SendBack(event string, data interface{}) {
 // readPump + message handling
 func (c *Client) readPump() {
 	defer func() {
+		c.closeDone.Do(func() {
+			close(c.done)
+		})
 		c.Namespace.removeClient(c, "closed")
 		c.conn.Close()
 	}()
@@ -599,9 +692,27 @@ func (c *Client) handleMessage(msg *Message) {
 }
 
 func (c *Client) writePump() {
-	defer c.conn.Close()
-	for msg := range c.send {
-		if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+	defer func() {
+		c.pingTicker.Stop()
+		c.closeDone.Do(func() {
+			close(c.done)
+		})
+		c.conn.Close()
+	}()
+
+	for {
+		select {
+		case msg := <-c.send:
+			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+				return
+			}
+		case <-c.pingTicker.C:
+			c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				return
+			}
+		case <-c.done:
 			return
 		}
 	}

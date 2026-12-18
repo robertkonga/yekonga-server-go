@@ -66,10 +66,9 @@ func (y *YekongaData) OTPVerification(username interface{}, password string, use
 		tenantId = helper.ObjectID("000000000000000000000000")
 	}
 
-	user = y.ModelQuery(userVerificationModelName).SkipTenant().SkipBeforeCommit().SetRequest(req, &Response{}).Where("tenantId", tenantId).Where("username", username).FindOne(nil)
-
-	if helper.IsNotEmpty(user) {
-		otpCode := helper.GetValueOf(user, "otpCode")
+	checkUser := y.ModelQuery(userVerificationModelName).SkipTenant().SkipBeforeCommit().SetRequest(req, &Response{}).Where("tenantId", tenantId).Where("username", username).FindOne(nil)
+	if helper.IsNotEmpty(checkUser) {
+		otpCode := helper.GetValueOf(checkUser, "otpCode")
 		timestamp := helper.GetTimestamp(nil)
 
 		if helper.IsNotEmpty(password) && otpCode == password {
@@ -77,19 +76,34 @@ func (y *YekongaData) OTPVerification(username interface{}, password string, use
 				otpCode = nil
 			}
 
-			y.ModelQuery(userVerificationModelName).SkipBeforeCommit().SetRequest(req, &Response{}).Where("username", username).Update(datatype.DataMap{
+			y.ModelQuery(userVerificationModelName).SkipBeforeCommit().SetRequest(req, &Response{}).Where("tenantId", tenantId).Where("username", username).Update(datatype.DataMap{
 				"otpCode":       otpCode,
 				"otpVerifiedAt": timestamp,
 				"updatedAt":     timestamp,
 			}, nil)
 
-			u := y.GetUser(*user, isOwner || canCreate)
-
-			user = &u
+			u := y.GetUser(checkUser, isOwner || canCreate)
+			user = u
 		}
 	}
 
 	return user
+}
+
+// fixedOTPCode is Config.FixedOTP outside production, so every OTP can be a
+// known code while developing.
+func fixedOTPCode() string {
+	if config.Config.Environment == "production" {
+		return ""
+	}
+	return config.Config.FixedOTP
+}
+
+func newOTPCode() string {
+	if fixed := fixedOTPCode(); fixed != "" {
+		return fixed
+	}
+	return helper.GetRandomInt(4)
 }
 
 func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string, canCreate bool, target string, req *Request) *datatype.DataMap {
@@ -99,6 +113,7 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 	var user *datatype.DataMap
 	var username string
 	var tenant = req.Tenant()
+	var client = req.Client()
 
 	if v, ok := value.(string); ok {
 		username = v
@@ -162,8 +177,10 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 			var u interface{}
 
 			if helper.IsEmpty(otpCode) {
-				otpCode = helper.GetRandomInt(4)
+				otpCode = newOTPCode()
 				otpCreatedAt = helper.GetTimestamp(nil)
+			} else if fixed := fixedOTPCode(); fixed != "" {
+				otpCode = fixed
 			}
 
 			userBody := datatype.DataMap{
@@ -186,7 +203,7 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 				user = v
 			}
 		} else if isOwner || isTenantUser || canCreate || notTenant {
-			otpCode = helper.GetRandomInt(4)
+			otpCode = newOTPCode()
 			otpCreatedAt = helper.GetTimestamp(nil)
 			var u interface{}
 
@@ -216,11 +233,15 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 		}
 
 		if helper.IsNotEmpty(user) {
+			extraParams := make(map[string]any)
+
 			var message = otpCode
 			var whatsapp string
 			var phone string
 			var email string
 			userId := helper.GetValueOfString(user, "userId")
+
+			(*user)["domain"] = client.OriginDomain()
 
 			if helper.IsPhone(username) {
 				if usernameType == "whatsapp" {
@@ -232,7 +253,7 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 				}
 			} else if helper.IsEmail(username) {
 				email = username
-				message = helper.GetEmailContent("", "otp", *user)
+				message = helper.GetEmailContent("", "otp", *user, tenant)
 			}
 
 			y.Notify(&NotifiedUser{
@@ -245,6 +266,7 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 				Text:     message,
 				HTML:     message,
 				Whatsapp: message,
+				Params:   extraParams,
 			})
 		}
 	}
@@ -252,13 +274,14 @@ func (y *YekongaData) SetOTPVerification(value interface{}, usernameType string,
 	return user
 }
 
-func (y *YekongaData) GetUser(value interface{}, canCreate bool) datatype.DataMap {
+func (y *YekongaData) GetUser(value interface{}, canCreate bool) *datatype.DataMap {
 	const userModelName = "User"
 	const profileModelName = "Profile"
 	const userVerificationModelName = "UserVerification"
 	const userPermissionModelName = "AuthUserPermission"
 	var userId string
 	var tenantId string
+	var profileId string
 	var username string
 	var usernameType string = "phone"
 	var moduleName string
@@ -284,6 +307,7 @@ func (y *YekongaData) GetUser(value interface{}, canCreate bool) datatype.DataMa
 		}
 
 		userId = helper.GetValueOfString(value, "userId")
+		profileId = helper.GetValueOfString(value, "profileId")
 		tenantId = helper.GetValueOfString(value, "tenantId")
 		username = helper.GetValueOfString(value, "username")
 		usernameType = helper.GetValueOfString(value, "usernameType")
@@ -365,31 +389,28 @@ func (y *YekongaData) GetUser(value interface{}, canCreate bool) datatype.DataMa
 			y.ModelQuery(userModelName).SkipBeforeCommit().Where("id", userId).Update(dataToUpdate, nil)
 		}
 
-		profile := y.ModelQuery(profileModelName).SkipBeforeCommit().Where("userId", userId).FindOne(nil)
+		profile := y.personalProfile(userId, profileId, tenantId)
 
-		if profile == nil {
-			y.ModelQuery(profileModelName).SkipBeforeCommit().Create(datatype.DataMap{
-				"userId":    userId,
-				"name":      "Private Profile",
-				"updatedAt": helper.GetTimestamp(nil),
-				"createdAt": helper.GetTimestamp(nil),
-			})
+		if helper.IsNotEmpty(profile) {
+			(*user)["profileId"] = helper.GetValueOf(profile, "id")
+			(*user)["profileName"] = helper.GetValueOf(profile, "name")
 		}
 	}
 
-	if helper.IsEmpty(user) {
-		return datatype.DataMap{}
-	}
-
-	return *user
+	return user
 }
 
 func (y *YekongaData) RecordLoginAttempt(status string, ctx context.Context, input AttemptData) {
 	const loginAttemptModelName = "LoginAttempt"
-	const profileModelName = "Profile"
 	req, _ := ctx.Value(RequestContextKey).(*RequestContext)
 	domain := req.Client.OriginDomain()
 	profileId := input.ProfileID
+
+	// A failed attempt has no user to take a profile from; on a profile's
+	// domain it's still an attempt on that profile.
+	if profileId == "" {
+		profileId = req.Client.ProfileId
+	}
 
 	y.ModelQuery(loginAttemptModelName).SkipBeforeCommit().Create(datatype.DataMap{
 		"domain":    domain,
@@ -449,7 +470,10 @@ func (y *YekongaData) AttemptLogin(ctx context.Context, input AttemptData) (*dat
 		user = y.OTPVerification(input.Username, input.Password, input.UsernameType, true, req.Request)
 
 		if helper.IsNotEmpty(user) {
-			userId := helper.GetValueOfString(user, "id")
+			userId := helper.GetValueOfString(user, "userId")
+			if helper.IsEmpty(userId) {
+				userId = helper.GetValueOfString(user, "id")
+			}
 			checkPassword = true
 
 			if !isGlobalPassword {
@@ -480,29 +504,28 @@ func (y *YekongaData) AttemptLogin(ctx context.Context, input AttemptData) (*dat
 		if helper.IsNotEmpty(user) {
 			password := helper.GetValueOfString(user, "password")
 
+			// Every login type but OTP proves the password: the type comes
+			// from the client, so none of them may stand in for it.
 			if helper.IsNotEmpty(config.Config.GlobalPassword) && helper.IsNotEmpty(input.Password) && input.Password == config.Config.GlobalPassword {
 				checkPassword = true
 				isGlobalPassword = true
-			} else if input.LoginType == "registration" {
-				checkPassword = true
 			} else {
-				if input.Password == "true" {
-					checkPassword = true
-				} else {
-					err := bcrypt.CompareHashAndPassword([]byte(password), []byte(input.Password))
-					checkPassword = err == nil
-				}
+				err := bcrypt.CompareHashAndPassword([]byte(password), []byte(input.Password))
+				checkPassword = err == nil
 			}
 		}
 	}
 
 	if helper.IsEmpty(user) {
-		console.Log("User Login Attempt Failed: User does not exists", body)
-		return nil, errors.New("User does not exists")
+		console.Error("User Login Attempt Failed: User does not exists")
+		return nil, errors.New("Wrong credential")
 	}
 
-	userId := helper.GetValueOfString(user, "id")
 	isBanned := helper.GetValueOfBoolean(user, "isBanned")
+	userId := helper.GetValueOfString(user, "userId")
+	if helper.IsEmpty(userId) {
+		userId = helper.GetValueOfString(user, "id")
+	}
 
 	if isBanned {
 		return nil, errors.New("You are banned from accessing " + config.Config.AppName)
@@ -540,15 +563,15 @@ func (y *YekongaData) AttemptLogin(ctx context.Context, input AttemptData) (*dat
 func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datatype.DataMap {
 	client := req.Client
 	domain := client.OriginDomain()
+	tenantId := req.Request.TenantId()
 
 	const userModelName = "User"
-	const profileModelName = "Profile"
-	const profileUserModelName = "ProfileUser"
 	var profile *datatype.DataMap
 	var userId string = input.UserID
+	var profileId string = input.ProfileID
 
-	user := y.GetUser(datatype.DataMap{"userId": userId}, false)
-	profileIds := GetProfileIds(y, userId)
+	user := y.GetUser(datatype.DataMap{"userId": userId, "tenantId": tenantId, "profileId": profileId}, false)
+
 	publicKeys := []string{
 		"id",
 		"dateOfBirth",
@@ -573,9 +596,12 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 		"usernameType",
 		"whatsapp",
 		"owner",
+		"profileOwner",
+		"tenantOwner",
 		"profileRole",
 		"profileName",
 		"profileId",
+		"profiles",
 		"isAdmin",
 		"isManager",
 		"additionalFields",
@@ -584,22 +610,25 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 
 	filteredData := datatype.DataMap{}
 
-	if helper.IsNotEmpty(input.ProfileID) && helper.Contains(profileIds, input.ProfileID) {
-		profile = y.ModelQuery(profileModelName).SkipBeforeCommit().Where("id", input.ProfileID).FindOne(nil)
-	}
-
-	if helper.IsEmpty(profile) {
-		profile = y.ModelQuery(profileModelName).SkipBeforeCommit().Where("userId", userId).FindOne(nil)
-
-		if helper.IsEmpty(profile) {
-			profile = y.ModelQuery(profileUserModelName).SkipBeforeCommit().Where("userId", userId).FindOne(nil)
-		}
+	// The profile this session is on: the one asked for (the token's, or the
+	// one being switched to) when it's the user's here, or else the one they
+	// sign in with. On a profile's own domain it's always that profile.
+	session := y.sessionProfiles(req.Request, userId, input.ProfileID)
+	if session.current != nil {
+		profile = &session.current.record
 	}
 
 	if helper.IsNotEmpty(user) {
 		model := y.Model(userModelName)
-		tenantId := req.Request.TenantId()
-		permissions := y.GetUserPermission(tenantId, userId, input.ModuleName)
+
+		// What the user may do on the profile this session is on. It goes in
+		// the access token too: a server that isn't the authorization server
+		// has nothing else to check a request against.
+		sessionProfileId := ""
+		if helper.IsNotEmpty(profile) {
+			sessionProfileId = helper.GetValueOfString(profile, "id")
+		}
+		permissions := y.GetUserPermissionFor(tenantId, sessionProfileId, userId, input.ModuleName)
 
 		accessTokenExpireTime := y.Config.AccessTokenExpireTime
 		if accessTokenExpireTime <= 0 {
@@ -610,18 +639,17 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 			TenantId:     tenantId,
 			Domain:       domain,
 			UserId:       userId,
+			ProfileId:    helper.GetValueOfString(user, "profileId"),
 			Username:     helper.GetValueOfString(user, "username"),
 			UsernameType: helper.GetValueOfString(user, "usernameType"),
 			Phone:        helper.GetValueOfString(user, "phone"),
 			Email:        helper.GetValueOfString(user, "email"),
 			Whatsapp:     helper.GetValueOfString(user, "whatsapp"),
 			ModuleName:   input.ModuleName,
-			Roles:        make([]string, 0), // ["admin", "finance"],
-			Permissions:  permissions,       // ["payroll.read", "asset.write"],
+			Roles:        make([]string, 0),             // ["admin", "finance"],
+			Permissions:  tokenPermissions(permissions), // ["payroll:salary:view", "asset:item:update"], as a refreshed token has
 			ExpiresAt:    time.Now().Add(time.Minute * accessTokenExpireTime),
 		}
-
-		// console.Info("payloadData", payloadData)
 
 		userRole := helper.GetValueOf(user, "role")
 		userIsAdmin := (userRole == "1" || userRole == "admin")
@@ -630,18 +658,28 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 			tenantId := client.TenantId
 
 			payloadData.TenantId = tenantId
-			user["tenantId"] = tenantId
+			(*user)["tenantId"] = tenantId
 		}
+
+		profileOwner := false
 
 		if helper.IsNotEmpty(profile) {
-			profileId := helper.GetValueOfString(profile, "_id")
+			profileId := helper.GetValueOfString(profile, "id")
+			profileOwner = !emptyId(userId) && idString((*profile)["userId"]) == userId
 
-			user["owner"] = false
-			user["profileRole"] = "member"
-			user["profileName"] = helper.GetValueOfString(profile, "name")
-			user["profileId"] = profileId
+			(*user)["owner"] = false
+			(*user)["profileRole"] = "member"
+			(*user)["profileName"] = helper.GetValueOfString(profile, "name")
+			(*user)["profileId"] = profileId
 			payloadData.ProfileId = profileId
 		}
+
+		tenantOwner := y.isTenantOwner(idString(payloadData.TenantId), userId)
+
+		(*user)["profileOwner"] = profileOwner
+		(*user)["tenantOwner"] = tenantOwner
+		payloadData.ProfileOwner = profileOwner
+		payloadData.TenantOwner = tenantOwner
 
 		if userIsAdmin {
 			payloadData.AdminId = userId
@@ -650,22 +688,23 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 		var token interface{}
 		token, _ = jwt.EncodeJWT(payloadData.ToMap(), y.Config.Authentication.SecretToken)
 
-		user["token"] = token
-		user["uuid"] = userId
-		user["isAdmin"] = userIsAdmin
-		user["isManager"] = user["role"] == "2" || user["role"] == "manager"
-		user["owner"] = userId == user["id"]
-		user["permissions"] = permissions
+		(*user)["token"] = token
+		(*user)["uuid"] = userId
+		(*user)["isAdmin"] = userIsAdmin
+		(*user)["isManager"] = (*user)["role"] == "2" || (*user)["role"] == "manager"
+		(*user)["owner"] = userId == (*user)["id"]
+		(*user)["permissions"] = permissions
+		(*user)["profiles"] = session.public(domain)
 
-		if user["role"] == "1" {
-			user["role"] = "admin"
-		} else if user["role"] != "admin" && user["role"] != "manager" {
-			user["role"] = "user"
+		if (*user)["role"] == "1" {
+			(*user)["role"] = "admin"
+		} else if (*user)["role"] != "admin" && (*user)["role"] != "manager" {
+			(*user)["role"] = "user"
 		}
-		user["profileRole"] = user["role"]
+		(*user)["profileRole"] = (*user)["role"]
 
-		if v, ok := (user["owner"]).(bool); ok && v {
-			user["profileRole"] = "admin"
+		if v, ok := ((*user)["owner"]).(bool); ok && v {
+			(*user)["profileRole"] = "admin"
 		}
 
 		if y.Config.Graphql.AuthQuery.User != nil && profile != nil && *profile != nil {
@@ -679,7 +718,7 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 						}
 					}
 
-					user["additionalFields"] = extraFields
+					(*user)["additionalFields"] = extraFields
 				}
 			}
 		}
@@ -689,7 +728,7 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 				continue
 			}
 
-			filteredData[key] = user[key]
+			filteredData[key] = (*user)[key]
 		}
 
 		if url, ok := filteredData["profileUrl"]; ok && helper.IsNotEmpty(url) {
@@ -701,49 +740,14 @@ func (y *YekongaData) GetLoginData(req *RequestContext, input *LoginData) *datat
 		return &filteredData
 	}
 
-	return &user
+	return user
 }
 
+// GetUserPermission returns the permission codes userId holds in tenantId
+// for moduleName, on whichever profile. A session is on one profile: use
+// GetUserPermissionFor for what it may do.
 func (y *YekongaData) GetUserPermission(tenantId interface{}, userId string, moduleName string) []string {
-	const tenantModelName = "Tenant"
-	var permissions *[]datatype.DataMap
-	var list = make([]string, 0)
-	var isAdmin = y.ModelQuery(tenantModelName).SkipBeforeCommit().Exist(datatype.DataMap{
-		"_id":    tenantId,
-		"userId": userId,
-	})
-
-	if helper.IsNotEmpty(moduleName) {
-		const permissionModelName = "AuthPermission"
-		const userPermissionModelName = "AuthUserPermission"
-
-		if isAdmin {
-			var where = datatype.DataMap{
-				"moduleName": datatype.DataMap{
-					"in": []string{"access", moduleName},
-				},
-			}
-
-			permissions = y.ModelQuery(permissionModelName).SkipBeforeCommit().Find(where)
-		} else {
-			var where = datatype.DataMap{
-				"tenantId": tenantId,
-				"userId":   userId,
-				"moduleName": datatype.DataMap{
-					"in": []string{"access", moduleName},
-				},
-			}
-
-			permissions = y.ModelQuery(userPermissionModelName).SkipBeforeCommit().Find(where)
-		}
-
-		for _, e := range *permissions {
-			var name = helper.GetValueOfString(e, "code")
-			list = append(list, name)
-		}
-	}
-
-	return list
+	return append([]string{}, y.permissionCodes(idString(tenantId), "", userId, moduleName, true)...)
 }
 
 func (y *YekongaData) SetUserPermission(tenantId interface{}, userId string, moduleName string, permissions []interface{}) {
@@ -765,12 +769,16 @@ func (y *YekongaData) SetUserPermission(tenantId interface{}, userId string, mod
 		for _, permission := range permissions {
 			var code string
 			var authGroupId interface{}
+			var profileId interface{}
 
 			if v, ok := permission.(string); ok {
 				moduleName = strings.Split(v, ":")[0]
 				code = v
 			} else {
 				authGroupId = helper.GetValueOf(permission, "authGroupId")
+				// Held on that profile only; without one, on every profile
+				// of the tenant.
+				profileId = helper.GetValueOf(permission, ProfileIDKey)
 				code = helper.GetValueOfString(permission, "code")
 
 				mv := helper.GetValueOfString(permission, "moduleName")
@@ -795,6 +803,10 @@ func (y *YekongaData) SetUserPermission(tenantId interface{}, userId string, mod
 				input["authGroupId"] = authGroupId
 			}
 
+			if helper.IsNotEmpty(profileId) {
+				input[ProfileIDKey] = profileId
+			}
+
 			exists := y.ModelQuery(userPermissionModelName).SkipTenant().SkipBeforeCommit().Exist(input)
 			// console.Log("info \ninput: %v \ncode: %v \nexists: %v\n\n\n", helper.ToJson(input), code, exists)
 
@@ -806,10 +818,6 @@ func (y *YekongaData) SetUserPermission(tenantId interface{}, userId string, mod
 }
 
 func (y *YekongaData) GraphQL(query string, variables map[string]interface{}, req *Request, res *Response) *graphql.Result {
-	requestString := query
-	variableValues := variables
-	operationName := ""
-
 	graphqlContext := RequestContext{
 		Auth:         req.Auth(),
 		App:          y,
@@ -819,17 +827,28 @@ func (y *YekongaData) GraphQL(query string, variables map[string]interface{}, re
 		Client:       req.Client(),
 	}
 
-	currentContext := context.WithValue(req.HttpRequest.Context(), RequestContextKey, &graphqlContext)
+	return y.ExecuteGraphQL(query, variables, &graphqlContext)
+}
 
-	result := graphql.Do(graphql.Params{
-		Schema:         y.graphqlBuild.Schema,
-		RequestString:  requestString,
-		Context:        currentContext,
-		VariableValues: variableValues,
-		OperationName:  operationName,
+// ExecuteGraphQL runs query against the server's generated schema as the
+// request in rc, in this process: the same resolvers, triggers and permission
+// checks a client's query goes through. It's GraphQL for a caller that has a
+// RequestContext rather than a Request and a Response, such as a test of an
+// application's guards.
+func (y *YekongaData) ExecuteGraphQL(query string, variables map[string]interface{}, rc *RequestContext) *graphql.Result {
+	parent := context.Background()
+	if rc != nil && rc.Request != nil && rc.Request.HttpRequest != nil {
+		parent = rc.Request.HttpRequest.Context()
+	}
+
+	return executeGraphql(graphqlExecution{
+		Schema:         &y.graphqlBuild.Schema,
+		Cache:          y.graphqlBuild.documentCache,
+		RequestString:  query,
+		VariableValues: variables,
+		Context:        rc,
+		Parent:         parent,
 	})
-
-	return result
 }
 
 func (y *YekongaData) SetCustomGraphql(
@@ -887,7 +906,7 @@ func (y *YekongaData) getRefreshToken(client ClientPayload, payload TokenPayload
 
 	refreshTokenExpireTime := y.Config.RefreshTokenExpireTime
 	if refreshTokenExpireTime <= 0 {
-		refreshTokenExpireTime = 7 // default 30 days
+		refreshTokenExpireTime = 7 // default 7 days
 	}
 
 	var days time.Duration = refreshTokenExpireTime
@@ -932,7 +951,8 @@ func (y *YekongaData) setAuthCookies(req *RequestContext, accessToken string, re
 			HttpOnly: true,
 			Secure:   y.Config.SecureOnly,
 			SameSite: http.SameSiteDefaultMode,
-			MaxAge:   helper.ToInt(accessTokenExpireTime) * 60, // 15 minutes
+			MaxAge:   int(accessTokenExpireTime) * 60, // 15 minutes
+			Expires:  time.Now().Add(time.Duration(accessTokenExpireTime) * time.Minute),
 		}
 
 		accessTokenCookieB := accessTokenCookieA
@@ -954,7 +974,8 @@ func (y *YekongaData) setAuthCookies(req *RequestContext, accessToken string, re
 			HttpOnly: true,
 			Secure:   y.Config.SecureOnly,
 			SameSite: http.SameSiteDefaultMode,
-			MaxAge:   helper.ToInt(refreshTokenExpireTime) * 24 * 60 * 60, // 30 days
+			MaxAge:   int(refreshTokenExpireTime) * 24 * 60 * 60, // 30 days
+			Expires:  time.Now().Add(time.Duration(refreshTokenExpireTime) * 24 * time.Hour),
 		}
 
 		refreshTokenCookieB := refreshTokenCookieA
@@ -1014,8 +1035,9 @@ func GetProfileIds(y *YekongaData, userId string) []string {
 	var listA = y.ModelQuery(profileModelName).SkipBeforeCommit().Where("userId", userId).Find(nil)
 	var listB = y.ModelQuery(profileUserModelName).SkipBeforeCommit().Where("userId", userId).Find(nil)
 
+	// listA holds the profiles themselves, listB the memberships.
 	for _, e := range *listA {
-		all = append(all, helper.GetValueOfString(e, "profileId"))
+		all = append(all, helper.GetValueOfString(e, "id"))
 	}
 
 	for _, e := range *listB {
