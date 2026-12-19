@@ -93,6 +93,7 @@ func (y *YekongaData) GetTenantConfig(req *Request) *config.TenantConfig {
 				"smtp":              helper.GetValueOf(tenantConfig, "smtp"),
 				"sms":               helper.GetValueOf(tenantConfig, "sms"),
 				"whatsapp":          helper.GetValueOf(tenantConfig, "whatsapp"),
+				"primaryColor":      helper.GetValueOfString(lightTheme, "semantic.primary"),
 				"lightBackground":   helper.GetValueOfString(lightTheme, "background.body"),
 				"darkBackground":    helper.GetValueOfString(darkTheme, "background.body"),
 				"defaultTheme":      defaultTheme,

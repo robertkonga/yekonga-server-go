@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/robertkonga/yekonga-server-go/config"
 	"github.com/robertkonga/yekonga-server-go/datatype"
 	"github.com/robertkonga/yekonga-server-go/helper"
 	"github.com/robertkonga/yekonga-server-go/helper/console"
@@ -101,6 +102,7 @@ func (y *YekongaData) GetWebConfig(req *Request) WebConfig {
 	config["baseUrl"] = baseUrl + y.AppendBaseUrl("/")
 	config["logoUrl"] = logoUrl
 	config["faviconUrl"] = faviconUrl
+	config["primaryColor"] = y.primaryColor(tenantConfig)
 	config["host"] = client.Host
 	config["appName"] = y.Config.AppName
 	config["description"] = description
@@ -138,6 +140,21 @@ func (y *YekongaData) GetWebConfig(req *Request) WebConfig {
 		SystemPermissions:     systemPermissions,
 		SystemTemplateConfig:  systemTemplateConfig,
 	}
+}
+
+// primaryColor is the primary colour of the web config: the tenant's (its
+// light theme's semantic primary), else the server's branding, else the
+// default theme's.
+func (y *YekongaData) primaryColor(tenantConfig *config.TenantConfig) string {
+	if tenantConfig != nil && tenantConfig.PrimaryColor != "" {
+		return tenantConfig.PrimaryColor
+	}
+
+	if y.Config != nil && y.Config.Branding.PrimaryColor != "" {
+		return y.Config.Branding.PrimaryColor
+	}
+
+	return string(config.DefaultTheme().LightTheme.Semantic.Primary)
 }
 
 // tenantConfigPrivateKeys are TenantConfig fields never sent to clients:
