@@ -197,11 +197,23 @@ func (t *Theme) ApplyDefaults() {
 }
 
 // ApplyDefaults fills every empty theme value of c from DefaultTheme.
+//
+// PrimaryColor and the light theme's semantic primary are the same colour:
+// one given without the other fills it, and with neither both are the
+// default's.
 func (c *TenantConfig) ApplyDefaults() {
 	def := DefaultTheme()
+
+	if c.LightTheme.Semantic.Primary == "" && c.PrimaryColor != "" {
+		c.LightTheme.Semantic.Primary = HexColor(c.PrimaryColor)
+	}
+
 	fillEmptyStrings(reflect.ValueOf(&c.LightTheme).Elem(), reflect.ValueOf(def.LightTheme))
 	fillEmptyStrings(reflect.ValueOf(&c.DarkTheme).Elem(), reflect.ValueOf(def.DarkTheme))
 
+	if c.PrimaryColor == "" {
+		c.PrimaryColor = string(c.LightTheme.Semantic.Primary)
+	}
 	if c.LightBackground == "" {
 		c.LightBackground = string(c.LightTheme.Background.Body)
 	}
@@ -248,6 +260,7 @@ type TenantConfig struct {
 	Sms               any        `json:"sms"`
 	Whatsapp          any        `json:"whatsapp"`
 	OtherConfig       any        `json:"otherConfig,omitempty"`
+	PrimaryColor      string     `json:"primaryColor"`
 	LightBackground   string     `json:"lightBackground"`
 	DarkBackground    string     `json:"darkBackground"`
 	DefaultTheme      string     `json:"defaultTheme"`

@@ -155,7 +155,9 @@ func GetEmailLayout(layout, content string, data map[string]interface{}, tenant 
 		appName = tenant.TenantName
 	}
 
-	if v := string(tenant.LightTheme.Semantic.Primary); v != "" {
+	if tenant.PrimaryColor != "" {
+		primaryColor = tenant.PrimaryColor
+	} else if v := string(tenant.LightTheme.Semantic.Primary); v != "" {
 		primaryColor = v
 	}
 

@@ -136,7 +136,7 @@ class YekongaClient {
       throw http.ClientException(
           'Yekonga: /config/data answered ${response.statusCode}', resolve('config/data'));
     }
-
+ 
     final body = jsonDecode(response.body);
     if (body is! Map<String, dynamic>) return null;
 
