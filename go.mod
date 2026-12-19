@@ -1,4 +1,4 @@
-module github.com/robertkonga/yekonga-server-go
+module github.com/robertkonga/yekonga-server-go/v3
 
 go 1.26
 

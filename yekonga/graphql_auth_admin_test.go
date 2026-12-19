@@ -3,7 +3,7 @@ package yekonga
 import (
 	"testing"
 
-	"github.com/robertkonga/yekonga-server-go/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
 )
 
 // A sign-in's refresh token keeps the administrator's adminId.

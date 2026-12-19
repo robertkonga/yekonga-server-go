@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/websocket"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/websocket"
 )
 
 var upgrader = websocket.Upgrader{

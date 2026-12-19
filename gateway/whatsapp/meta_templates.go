@@ -11,8 +11,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/robertkonga/yekonga-server-go/gateway/setting"
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/setting"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 // Ensure MetaProvider supports template management.

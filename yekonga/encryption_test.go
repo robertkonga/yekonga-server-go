@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	mainConfig "github.com/robertkonga/yekonga-server-go/config"
+	mainConfig "github.com/robertkonga/yekonga-server-go/v3/config"
 )
 
 const (

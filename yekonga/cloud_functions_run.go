@@ -3,7 +3,7 @@ package yekonga
 import (
 	"errors"
 
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 func runDefaultCloudFunctions() {

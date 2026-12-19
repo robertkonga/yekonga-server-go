@@ -17,8 +17,8 @@ import (
 	"strings"
 	"sync"
 
-	mainConfig "github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
+	mainConfig "github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/logger"
 )
 
 // Payload encryption (config endToEndEncryption) for the GraphQL routes, the

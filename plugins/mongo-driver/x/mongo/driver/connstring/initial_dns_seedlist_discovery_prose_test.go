@@ -11,8 +11,8 @@ import (
 	"net"
 	"testing"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/internal/assert"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/mongo/driver/dns"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/internal/assert"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/mongo/driver/dns"
 )
 
 func TestInitialDNSSeedlistDiscoveryProse(t *testing.T) {

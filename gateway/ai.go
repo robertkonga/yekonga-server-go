@@ -3,8 +3,8 @@ package gateway
 import (
 	"errors"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/gateway/ai"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/ai"
 )
 
 // NewAIProvider creates the AI provider for defaultConfig.Provider (anthropic

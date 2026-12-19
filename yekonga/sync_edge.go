@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/logger"
 )
 
 // An edge syncs in rounds: download its data the first time (bootstrap),

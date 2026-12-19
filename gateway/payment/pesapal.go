@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/helper/console"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/console"
 )
 
 // Pesapal API 3.0 (hosted checkout, East Africa).

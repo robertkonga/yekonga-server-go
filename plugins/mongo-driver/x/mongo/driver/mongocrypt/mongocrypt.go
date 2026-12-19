@@ -22,11 +22,11 @@ import (
 	"net/http"
 	"unsafe"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/internal/httputil"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/bsonx/bsoncore"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/mongo/driver/auth/creds"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/mongo/driver/mongocrypt/options"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/internal/httputil"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/bsonx/bsoncore"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/mongo/driver/auth/creds"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/mongo/driver/mongocrypt/options"
 )
 
 type kmsProvider interface {

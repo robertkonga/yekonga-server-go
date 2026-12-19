@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/robertkonga/yekonga-server-go/gateway/setting"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/setting"
 )
 
 type graphCall struct {

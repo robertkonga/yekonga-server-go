@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/session"
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/transport"
-	"github.com/robertkonga/yekonga-server-go/plugins/websocket"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/session"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/transport"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/websocket"
 )
 
 // Server is instance of server

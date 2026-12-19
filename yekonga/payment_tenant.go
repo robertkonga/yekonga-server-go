@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/gateway"
-	"github.com/robertkonga/yekonga-server-go/gateway/payment"
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/payment"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
 )
 
 const (

@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 // ipWhitelistRefreshInterval controls how often the shared whitelist cache

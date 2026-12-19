@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 // PermissionEntry is one permission a service offers: a row of the

@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
 )
 
 func newTestSocketClient(n *Namespace, id string, tenantId interface{}) *Client {

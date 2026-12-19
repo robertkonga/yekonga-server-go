@@ -4,12 +4,12 @@ import (
 	"context"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql"
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql/gqlerrors"
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql/language/ast"
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql/language/parser"
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql/language/source"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/graphql"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/graphql/gqlerrors"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/graphql/language/ast"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/graphql/language/parser"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/graphql/language/source"
 )
 
 const (

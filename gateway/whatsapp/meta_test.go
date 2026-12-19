@@ -10,8 +10,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/gateway/setting"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/setting"
 )
 
 func newMetaTestServer(t *testing.T, status int, reply string, captured *map[string]interface{}) *httptest.Server {

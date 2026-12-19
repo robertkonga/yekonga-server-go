@@ -1,6 +1,6 @@
 package console
 
-import "github.com/robertkonga/yekonga-server-go/helper/logger"
+import "github.com/robertkonga/yekonga-server-go/v3/helper/logger"
 
 func Log(args ...any) {
 	logger.Log(args...)

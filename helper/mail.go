@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/config"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
 )
 
 // EmailMessage represents an email message

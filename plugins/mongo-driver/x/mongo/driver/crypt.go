@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/bsonx/bsoncore"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/mongo/driver/mongocrypt"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/mongo/driver/mongocrypt/options"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/bsonx/bsoncore"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/mongo/driver/mongocrypt"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/mongo/driver/mongocrypt/options"
 )
 
 const (

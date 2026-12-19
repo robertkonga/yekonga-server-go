@@ -13,7 +13,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
 )
 
 // ErrMissingChunk indicates that the number of chunks read from the server is

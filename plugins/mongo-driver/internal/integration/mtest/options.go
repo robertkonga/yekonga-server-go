@@ -10,8 +10,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo/options"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo/options"
 )
 
 // TopologyKind describes the topology that a test is run on.

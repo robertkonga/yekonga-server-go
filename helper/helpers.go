@@ -33,12 +33,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/nfnt/resize"
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/helper/console"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
-	"github.com/robertkonga/yekonga-server-go/plugins/uuid"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/console"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/logger"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/uuid"
 	"github.com/skip2/go-qrcode"
 	"golang.org/x/image/draw"
 )

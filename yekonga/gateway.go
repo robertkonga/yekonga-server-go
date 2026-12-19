@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/config"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
 )
 
 // SmsRecipient represents an SMS recipient

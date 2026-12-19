@@ -1,0 +1,1 @@
+GOPROXY=https://proxy.golang.org go mod download github.com/robertkonga/yekonga-server-go/v3@v3.2.3

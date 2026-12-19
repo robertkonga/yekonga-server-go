@@ -6,11 +6,11 @@ import (
 	"sort"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo/options"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/logger"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo/options"
 )
 
 // modelIndex is one single-field index a model needs.

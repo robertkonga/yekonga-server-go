@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"sync"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/parser"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/parser"
 )
 
 type namespaceHandler struct {

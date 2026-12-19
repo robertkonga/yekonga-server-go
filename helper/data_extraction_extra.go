@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/robertkonga/yekonga-server-go/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
 )
 
 func ConvertJSONArrayToListDataArray(records []datatype.DataMap, headingColumns []string) [][]string {

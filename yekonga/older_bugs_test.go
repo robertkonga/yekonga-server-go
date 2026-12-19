@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	mainConfig "github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/datatype"
+	mainConfig "github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
 )
 
 func TestBearerToken(t *testing.T) {

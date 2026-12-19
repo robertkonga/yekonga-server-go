@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/graphql"
 )
 
 func newTestGraphqlSchema(t *testing.T) *graphql.Schema {

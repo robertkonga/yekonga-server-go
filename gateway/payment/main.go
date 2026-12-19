@@ -45,7 +45,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/helper/console"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/console"
 )
 
 // Provider names, as used in Config.Provider and Controller calls. They match

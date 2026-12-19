@@ -7,7 +7,7 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/graphql"
 )
 
 var Schema graphql.Schema

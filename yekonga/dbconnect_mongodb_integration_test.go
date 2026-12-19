@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	mainConfig "github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
+	mainConfig "github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
 )
 
 // Checks the MongoDB write paths, pagination, cancellation and indexes

@@ -3,7 +3,7 @@ package benchutil
 import (
 	"fmt"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/graphql"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/graphql"
 )
 
 func WideSchemaWithXFieldsAndYItems(x int, y int) graphql.Schema {

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/robertkonga/yekonga-server-go/gateway/setting"
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/setting"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 // Ensure InfobipProvider supports template management.

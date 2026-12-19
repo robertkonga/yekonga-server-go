@@ -3,7 +3,7 @@ package yekonga
 import (
 	"fmt"
 
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 // NotifiedUser represents the user data structure

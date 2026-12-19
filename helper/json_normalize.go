@@ -5,7 +5,7 @@ import (
 	"math"
 	"unicode/utf8"
 
-	"github.com/robertkonga/yekonga-server-go/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
 )
 
 // normalizeJSON returns what json.Unmarshal would produce from json.Marshal(v)

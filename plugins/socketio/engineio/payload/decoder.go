@@ -6,8 +6,8 @@ import (
 	"io"
 	"io/ioutil"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/frame"
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/packet"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/frame"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/packet"
 )
 
 type byteReader interface {
