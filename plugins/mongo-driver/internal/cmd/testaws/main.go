@@ -12,9 +12,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo/options"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo/options"
 )
 
 func main() {
@@ -34,7 +34,7 @@ func main() {
 
 	db := client.Database("aws")
 	coll := db.Collection("test")
-	if err = coll.FindOne(ctx, bson.D{{"x", 1}}).Err(); err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+	if err = coll.FindOne(ctx, bson.D{{Key: "x", Value: 1}}).Err(); err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		panic(fmt.Sprintf("FindOne error: %v", err))
 	}
 }

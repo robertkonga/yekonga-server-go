@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/internal/handshake"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo/options"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/internal/handshake"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo/options"
 )
 
 func TestMain(m *testing.M) {
@@ -71,14 +71,14 @@ func runTest(ctx context.Context, clientOpts *options.ClientOptions) error {
 	}()
 
 	db := client.Database("test")
-	cmd := bson.D{{handshake.LegacyHello, 1}}
+	cmd := bson.D{{Key: handshake.LegacyHello, Value: 1}}
 	err = db.RunCommand(ctx, cmd).Err()
 	if err != nil {
 		return fmt.Errorf("legacy hello error: %w", err)
 	}
 
 	coll := db.Collection("test")
-	if err = coll.FindOne(ctx, bson.D{{"x", 1}}).Err(); err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+	if err = coll.FindOne(ctx, bson.D{{Key: "x", Value: 1}}).Err(); err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
 		return fmt.Errorf("FindOne error: %w", err)
 	}
 	return nil
