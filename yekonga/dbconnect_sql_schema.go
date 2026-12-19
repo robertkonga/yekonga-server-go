@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/logger"
 )
 
 // sqlClient is the connection for the configured SQL kind, or nil.

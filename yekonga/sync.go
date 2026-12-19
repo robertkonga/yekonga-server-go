@@ -11,11 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/logger"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
 )
 
 // Sync keeps on-premises (edge) servers and the cloud server in step, both

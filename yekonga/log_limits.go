@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/helper/console"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/console"
 )
 
 // onceLogger logs each distinct message key once. It stops tracking new

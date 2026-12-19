@@ -13,9 +13,9 @@ import (
 	"path"
 	"testing"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/internal/require"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/internal/spectest"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo/options"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/internal/require"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/internal/spectest"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo/options"
 )
 
 type credential struct {

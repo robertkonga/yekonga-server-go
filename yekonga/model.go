@@ -4,8 +4,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 const TenantIDKey = "tenantId"

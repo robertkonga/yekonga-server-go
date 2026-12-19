@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/robertkonga/yekonga-server-go/config"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
 )
 
 //go:embed static/*

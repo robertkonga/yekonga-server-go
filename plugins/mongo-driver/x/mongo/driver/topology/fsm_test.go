@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/internal/assert"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/mongo/driver/description"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/internal/assert"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/mongo/driver/description"
 )
 
 func TestFSMSessionTimeout(t *testing.T) {

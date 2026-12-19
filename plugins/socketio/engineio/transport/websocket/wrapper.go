@@ -7,11 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/logger"
-	"github.com/robertkonga/yekonga-server-go/plugins/websocket"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/logger"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/websocket"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/frame"
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/transport"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/frame"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/transport"
 )
 
 type wrapper struct {

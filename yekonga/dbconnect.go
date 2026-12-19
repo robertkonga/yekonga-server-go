@@ -8,14 +8,14 @@ import (
 	"os"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
-	localDB "github.com/robertkonga/yekonga-server-go/plugins/database/db"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/mongo/options"
-	"github.com/robertkonga/yekonga-server-go/plugins/mysql"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/logger"
+	localDB "github.com/robertkonga/yekonga-server-go/v3/plugins/database/db"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/mongo/options"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mysql"
 )
 
 var graphqlOperations = []string{

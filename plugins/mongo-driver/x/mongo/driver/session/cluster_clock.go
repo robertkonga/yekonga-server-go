@@ -9,7 +9,7 @@ package session
 import (
 	"sync"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/bson"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/bson"
 )
 
 // ClusterClock represents a logical clock for keeping track of cluster time.

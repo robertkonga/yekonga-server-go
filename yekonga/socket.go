@@ -8,17 +8,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/console"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/console"
 
-	// "github.com/robertkonga/yekonga-server-go/plugins/socketio"
-	// "github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio"
-	// "github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/transport"
-	// "github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/transport/polling"
-	// "github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/transport/websocket"
+	// "github.com/robertkonga/yekonga-server-go/v3/plugins/socketio"
+	// "github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio"
+	// "github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/transport"
+	// "github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/transport/polling"
+	// "github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/transport/websocket"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/websocket"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/websocket"
 )
 
 const (

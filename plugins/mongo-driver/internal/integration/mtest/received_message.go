@@ -10,8 +10,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/bsonx/bsoncore"
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/x/mongo/driver/wiremessage"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/bsonx/bsoncore"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/x/mongo/driver/wiremessage"
 )
 
 // ReceivedMessage represents a message received from the server.

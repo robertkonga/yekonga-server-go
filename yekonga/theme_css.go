@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 // themeShades are the steps of each semantic color scale; 500 is the base

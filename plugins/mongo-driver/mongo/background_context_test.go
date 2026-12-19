@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/mongo-driver/internal/assert"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/mongo-driver/internal/assert"
 )
 
 func TestBackgroundContext(t *testing.T) {

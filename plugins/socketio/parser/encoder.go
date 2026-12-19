@@ -6,8 +6,8 @@ import (
 	"io"
 	"reflect"
 
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/engineio/session"
-	"github.com/robertkonga/yekonga-server-go/plugins/socketio/logger"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/engineio/session"
+	"github.com/robertkonga/yekonga-server-go/v3/plugins/socketio/logger"
 )
 
 type FrameWriter interface {

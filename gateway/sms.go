@@ -4,10 +4,10 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/gateway/setting"
-	"github.com/robertkonga/yekonga-server-go/gateway/sms"
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/setting"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/sms"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 // NewSMSProvider creates a new SMS control instance

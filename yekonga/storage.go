@@ -10,9 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	mainConfig "github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/console"
+	mainConfig "github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/console"
 )
 
 // resizableUploadExts are the image types re-encoded to a resized .webp on upload.

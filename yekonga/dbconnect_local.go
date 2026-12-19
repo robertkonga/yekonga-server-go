@@ -6,9 +6,9 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/helper"
-	localDB "github.com/robertkonga/yekonga-server-go/plugins/database/db"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	localDB "github.com/robertkonga/yekonga-server-go/v3/plugins/database/db"
 )
 
 type localDbConnection struct {

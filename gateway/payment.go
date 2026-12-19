@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/gateway/payment"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/payment"
 )
 
 // NewPaymentProvider creates a payment provider for defaultConfig.Provider

@@ -15,13 +15,13 @@ import (
 	"sync"
 	"time"
 
-	mainConfig "github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/datatype"
-	"github.com/robertkonga/yekonga-server-go/gateway/ai"
-	"github.com/robertkonga/yekonga-server-go/gateway/payment"
-	"github.com/robertkonga/yekonga-server-go/helper"
-	"github.com/robertkonga/yekonga-server-go/helper/console"
-	"github.com/robertkonga/yekonga-server-go/helper/logger"
+	mainConfig "github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/datatype"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/ai"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/payment"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/console"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/logger"
 	"golang.org/x/sync/singleflight"
 )
 

@@ -3,8 +3,8 @@ package yekonga
 import (
 	"context"
 
-	"github.com/robertkonga/yekonga-server-go/gateway"
-	"github.com/robertkonga/yekonga-server-go/gateway/ai"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway"
+	"github.com/robertkonga/yekonga-server-go/v3/gateway/ai"
 )
 
 // AI returns the AI provider configured in config.apiGateway.ai. It is built

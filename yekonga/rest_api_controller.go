@@ -3,8 +3,8 @@ package yekonga
 import (
 	"encoding/json"
 
-	"github.com/robertkonga/yekonga-server-go/config"
-	"github.com/robertkonga/yekonga-server-go/helper"
+	"github.com/robertkonga/yekonga-server-go/v3/config"
+	"github.com/robertkonga/yekonga-server-go/v3/helper"
 )
 
 type RestApiController struct {

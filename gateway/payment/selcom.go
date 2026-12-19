@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/robertkonga/yekonga-server-go/helper/console"
+	"github.com/robertkonga/yekonga-server-go/v3/helper/console"
 )
 
 // Selcom Checkout API (Tanzania, TZS).
